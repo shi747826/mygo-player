@@ -96,19 +96,28 @@ func startCommand(cmd *exec.Cmd) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := cmd.StdoutPipe()
+	// Use an explicit pipe instead of StdoutPipe. Wait closes StdoutPipe's
+	// parent end, which can race the reader after a worker exit and surface
+	// as a spurious protocol error instead of ErrWorkerExited.
+	out, outWrite, err := os.Pipe()
 	if err != nil {
 		in.Close()
 		return nil, err
 	}
+	cmd.Stdout = outWrite
 	cmd.Stderr = os.Stderr
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
+		outWrite.Close()
 		return nil, err
 	}
+	_ = outWrite.Close()
 	c := &Client{cmd: cmd, stdin: in, pending: map[uint64]chan response{}, done: make(chan struct{}), writes: make(chan request, 128), waited: make(chan struct{})}
-	go c.read(out)
+	go func() {
+		c.read(out)
+		_ = out.Close()
+	}()
 	go func() {
 		enc := json.NewEncoder(in)
 		for {
