@@ -98,7 +98,9 @@ func (a *app) reservationsView(c *ui.Context) {
 			return
 		}
 		if a.reservationError != "" {
-			ui.Column(c).FillWidth().Padding(20).Gap(12).Radius(14).Background(appleSurface).Border(1, appleHairline).Children(func() {
+			errorCard := ui.Column(c).FillWidth().Padding(20).Gap(12).Radius(14).Background(appleSurface).Border(1, appleHairline)
+			glassCard(errorCard)
+			errorCard.Children(func() {
 				ui.Text(c, "个人预约读取失败").FontSize(18).FontWeight(600).TextColor(appleInk)
 				ui.Text(c, a.reservationError).FontSize(13).TextColor(appleMuted).Wrap()
 				primaryButton(c, "重试").OnClick(func() { a.loadReservations() })

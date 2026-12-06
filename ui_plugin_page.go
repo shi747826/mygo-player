@@ -64,7 +64,10 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 			}
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("plugin-package-path"), &a.pluginPath).Grow(1).MinWidth(0).Placeholder("粘贴 GitHub 仓库或 Release 链接").Label("GitHub 链接")
+			input := ui.TextInput(c.Key("plugin-package-path"), &a.pluginPath).Grow(1).MinWidth(0).Placeholder("粘贴 GitHub 仓库或 Release 链接").Label("GitHub 链接")
+			if liquidGlass() {
+				input.Background(ui.RGBA(255, 255, 255, .12)).Radius(16)
+			}
 			button(c.Key("install-plugin"), "从链接安装").Disabled(a.pluginBusy || strings.TrimSpace(a.pluginPath) == "").OnClick(func() { a.installPlugin(strings.TrimSpace(a.pluginPath)) })
 		})
 		ui.Text(c, "私有仓库使用已登录的 GitHub CLI 或 GH_TOKEN。").FontSize(12).TextColor(appleMuted).Wrap()

@@ -90,7 +90,14 @@ func main() {
 	app.smoke = *smoke
 	app.smokeNext = *smokeNext
 	mygo.App.WhenReady(func() {
-		app.win = mygo.NewWindow(mygo.WindowOptions{Title: "MyGo Player", TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 40, TrafficLightPosition: &mygo.Point{X: 14, Y: 12}, Width: 1280, Height: 820, MinWidth: 900, MinHeight: 620, Content: ui.View(app.view)})
+		opts := mygo.WindowOptions{Title: "MyGo Player", TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 40, TrafficLightPosition: &mygo.Point{X: 14, Y: 12}, Width: 1280, Height: 820, MinWidth: 900, MinHeight: 620, Content: ui.View(app.view)}
+		if liquidGlass() {
+			opts.Transparent = true
+			// Regular glass diffuses background text so the catalog stays readable;
+			// individual controls use clear native glass for their edges.
+			opts.Vibrancy = mygo.VibrancyGlass
+		}
+		app.win = mygo.NewWindow(opts)
 		app.win.SetWindowButtonsTheme(mygo.ThemeLight)
 		app.win.OnClose(func(_ *mygo.CloseEvent) { app.shutdown() })
 		app.win.OnClosed(func() { mygo.App.Quit() })

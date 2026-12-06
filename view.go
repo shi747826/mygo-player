@@ -80,8 +80,13 @@ func (a *app) view(c *ui.Context) {
 		a.fullscreenVideoView(c)
 		return
 	}
-	ui.Box(c).Fill().Background(palette.Background).Children(func() {
-		glassBackdrop(c)
+	background := palette.Background
+	if liquidGlass() {
+		// Both the ui root and the page must leave the system material visible.
+		c.Root().Background(ui.Transparent)
+		background = ui.Transparent
+	}
+	ui.Box(c).Fill().Background(background).Children(func() {
 		ui.Row(c).Fill().Gap(0).ZIndex(1).Children(func() {
 			if !a.portrait && !a.sidebarCollapsed {
 				a.sidebar(c)

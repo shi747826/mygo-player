@@ -18,7 +18,9 @@ func (a *app) accountView(c *ui.Context) {
 			ui.Text(c, "当前源不支持账号登录").TextColor(appleMuted)
 			return
 		}
-		ui.Column(c).Padding(20).Gap(12).Radius(18).Border(1, appleHairline).Background(appleSurface).MaxWidth(420).Children(func() {
+		card := ui.Column(c).Padding(20).Gap(12).Radius(18).Border(1, appleHairline).Background(appleSurface).MaxWidth(420)
+		glassCard(card)
+		card.Children(func() {
 			if a.accountLoggedIn {
 				ui.Text(c, a.accountProfile.Display()).FontSize(18).FontWeight(600).TextColor(appleInk)
 				if a.accountProfile.UserID != "" {
