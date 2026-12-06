@@ -73,7 +73,8 @@ func startPlugin(ctx context.Context, m Manifest, root, dataDir string) (*Client
 	cmd := exec.Command(executable, m.Runtime.Args...)
 	configureBackgroundCommand(cmd)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "MYGO_PLUGIN_DATA_DIR="+state)
+	cmd.Env = append(os.Environ(), pluginProxyEnv()...)
+	cmd.Env = append(cmd.Env, "MYGO_PLUGIN_DATA_DIR="+state)
 	c, err := startCommand(cmd)
 	if err != nil {
 		return nil, err
