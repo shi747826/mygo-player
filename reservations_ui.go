@@ -135,8 +135,12 @@ func (a *app) reservationRow(c *ui.Context, item accountShelfItem) {
 	if title == "" {
 		title = "未命名短剧"
 	}
-	ui.Row(c.Key("reservation-"+item.SeriesID)).FillWidth().Padding(12).Gap(16).AlignItems(ui.Center).
-		Radius(14).Background(appleSurface).Border(1, appleHairline).Children(func() {
+	card := ui.Row(c.Key("reservation-"+item.SeriesID)).FillWidth().Padding(14).Gap(16).AlignItems(ui.Center).
+		Radius(20).Background(appleSurface).Border(1, appleHairline)
+	if liquidGlass() {
+		card = glassCard(card)
+	}
+	card.Children(func() {
 		ui.Box(c).Width(72).Height(96).Radius(8).Background(appleParchment).Center().Children(func() {
 			if b := a.cover(item.Cover); b != nil {
 				ui.Image(c, b).Fill().Fit(ui.Cover).Radius(8)

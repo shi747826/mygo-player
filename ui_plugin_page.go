@@ -11,8 +11,12 @@ import (
 
 // pluginSettingsView lives beneath the host header, which supplies the page title.
 func (a *app) pluginSettingsView(c *ui.Context) {
-	ui.Scroll(c.Key("plugin-settings-page")).Grow(1).FillWidth().MinHeight(0).
-		Padding(24, 28, 32, 28).Gap(8).Background(appleSurface).Children(func() {
+	page := ui.Scroll(c.Key("plugin-settings-page")).Grow(1).FillWidth().MinHeight(0).
+		Padding(24, 28, 32, 28).Gap(8).Background(appleSurface)
+	if liquidGlass() {
+		page.Background(ui.Transparent)
+	}
+	page.Children(func() {
 		a.playerUpdateControls(c)
 		if a.pluginManager == nil {
 			ui.Text(c, "插件暂不可用").FontSize(13.5).FontWeight(500).TextColor(appleInk)
@@ -75,8 +79,10 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 		}
 
 		pluginPageCaption(c, "已安装插件")
-		ui.Column(c).FillWidth().Radius(12).Background(appleSurface).
-			Border(1, appleHairline).Dividers(1, appleHairline).Children(func() {
+		list := ui.Column(c).FillWidth().Radius(20).Background(appleSurface).
+			Border(1, appleHairline).Dividers(1, appleHairline)
+		glassCard(list)
+		list.Children(func() {
 			if len(manifests) == 0 {
 				ui.Text(c, "暂无已安装插件").Padding(12, 16).FontSize(13).TextColor(appleMuted)
 			}

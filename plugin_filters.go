@@ -21,15 +21,31 @@ func (a *app) pluginFilters(c *ui.Context) {
 					selected = i
 				}
 			}
-			if ui.Segmented(c.Key("plugin-filter-"+f.Value), &selected, labels...).Label(f.Label).Changed() && selected >= 0 && selected < len(f.Options) {
+			choose := func(index int) {
+				if index < 0 || index >= len(f.Options) {
+					return
+				}
 				if f.Value == "sort" {
-					a.hgSort = f.Options[selected].Value
-					a.hgSortSel = selected
+					a.hgSort = f.Options[index].Value
+					a.hgSortSel = index
 				} else {
-					a.channel = f.Options[selected].Value
-					a.channelSel = selected
+					a.channel = f.Options[index].Value
+					a.channelSel = index
 				}
 				a.loadPage("推荐", false)
+			}
+			if liquidGlass() {
+				ui.Row(c.Key("plugin-filter-" + f.Value)).Gap(8).AlignItems(ui.Center).Label(f.Label).Children(func() {
+					for i, label := range labels {
+						index := i
+						b := ui.ButtonBase(c.Key(f.Options[i].Value)).Height(32).PaddingX(16).Radius(16).Label(label).Cursor(ui.CursorPointer)
+						glassControl(b, i == selected).TextColor(appleInk)
+						b.Children(func() { ui.Text(c, label).FontSize(13).SingleLine() })
+						b.OnClick(func() { choose(index) })
+					}
+				})
+			} else if ui.Segmented(c.Key("plugin-filter-"+f.Value), &selected, labels...).Label(f.Label).Changed() {
+				choose(selected)
 			}
 		}
 	}

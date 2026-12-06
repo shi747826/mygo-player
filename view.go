@@ -44,12 +44,16 @@ var (
 
 // button / primaryButton 统一给可点击控件加手型光标。
 func button(c *ui.Context, label string) ui.Element {
-	return glassControl(ui.Button(c, label).Cursor(ui.CursorPointer), false)
+	b := ui.Button(c, label).Cursor(ui.CursorPointer)
+	if liquidGlass() {
+		return glassControl(b.Radius(999), false)
+	}
+	return b
 }
 func primaryButton(c *ui.Context, label string) ui.Element {
 	b := ui.PrimaryButton(c, label).Cursor(ui.CursorPointer)
 	if liquidGlass() {
-		return glassControl(b, true).TextColor(appleInk)
+		return glassControl(b.Radius(999), true).TextColor(appleInk)
 	}
 	return b
 }
@@ -465,7 +469,7 @@ func (a *app) detailView(c *ui.Context) {
 						if number <= 0 {
 							number = i + 1
 						}
-						choice := button(c.Key("season-"+sn.ID), fmt.Sprint(number)).Height(32).Radius(8).Padding(4, 8).Justify(ui.Center).AlignItems(ui.Center).Background(bg).TextColor(tc).Label(fmt.Sprintf("选择第%d季", number)).OnClick(func() { a.selectSeries(sn, false) })
+						choice := button(c.Key("season-"+sn.ID), fmt.Sprint(number)).Height(32).Radius(12).Padding(4, 8).Justify(ui.Center).AlignItems(ui.Center).Background(bg).TextColor(tc).Label(fmt.Sprintf("选择第%d季", number)).OnClick(func() { a.selectSeries(sn, false) })
 						if liquidGlass() {
 							glassControl(choice, active).TextColor(appleInk).Radius(12)
 						}
@@ -500,7 +504,7 @@ func (a *app) detailView(c *ui.Context) {
 						bg = appleBlue
 						text = appleSurface
 					}
-					choice := button(c.Key(ep.ID), fmt.Sprint(ep.Number)).Height(36).Radius(8).Background(bg).TextColor(text).Label(fmt.Sprintf("播放第%d集", ep.Number)).OnClick(func() { a.startEpisode(a.selected, a.episodes, idx, 0) })
+					choice := button(c.Key(ep.ID), fmt.Sprint(ep.Number)).Height(36).Radius(12).Background(bg).TextColor(text).Label(fmt.Sprintf("播放第%d集", ep.Number)).OnClick(func() { a.startEpisode(a.selected, a.episodes, idx, 0) })
 					if liquidGlass() {
 						glassControl(choice, ep.ID == a.playingEpisode.ID).TextColor(appleInk).Radius(12)
 					}

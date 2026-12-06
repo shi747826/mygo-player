@@ -28,13 +28,15 @@ func shellIconButton(c *ui.Context, icon, label string) ui.Element {
 func (a *app) sourceSwitcher(c *ui.Context) {
 	chosen := a.source
 	sel := ui.SelectBase(c.Key("source-toggle"), &chosen)
-	b := sel.Trigger.FillWidth().Height(30).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center).FocusRing(false).Label("选择来源").Cursor(ui.CursorPointer)
+	b := sel.Trigger.FillWidth().Height(32).PaddingX(12).Gap(6).Radius(16).AlignItems(ui.Center).FocusRing(false).Label("选择来源").Cursor(ui.CursorPointer)
 	if b.Hovered() || sel.Open() {
 		b.Background(ui.RGBA(0, 0, 0, .04))
 	} else {
 		b.Background(ui.Transparent)
 	}
-	glassControl(b, false)
+	if b.Hovered() || sel.Open() {
+		glassControl(b, false)
+	}
 	b.Children(func() {
 		ui.Text(c, a.sourceDisplayName()).FontSize(12.5).FontWeight(600).Grow(1).MinWidth(0).SingleLine()
 		symbol(c, "chevron.down", 10, appleMuted)
@@ -87,7 +89,7 @@ func (a *app) sourceDisplayName() string {
 	return "选择来源"
 }
 func (a *app) sidebarSearch(c *ui.Context) {
-	field := ui.Row(c).Height(32).FillWidth().Radius(9).AlignItems(ui.Stretch).Margin(0, 0, 6, 0)
+	field := ui.Row(c).Height(32).FillWidth().Radius(16).AlignItems(ui.Stretch).Margin(0, 0, 6, 0)
 	if c.Focused(a.searchBox) {
 		field.Background(appleSurface).Border(1, appleBlue.Alpha(.6)).Shadow(0, 0, 0, 3, appleBlue.Alpha(.15))
 	} else {
