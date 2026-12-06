@@ -23,7 +23,7 @@ func shellIconButton(c *ui.Context, icon, label string) ui.Element {
 		pose.Scale = .88
 	}
 	b.AnimatePose(pose, ui.Snappy)
-	return b.Children(func() { symbol(c, icon, 17, appleMuted) })
+	return glassControl(b, false).Children(func() { symbol(c, icon, 17, appleMuted) })
 }
 func (a *app) sourceSwitcher(c *ui.Context) {
 	chosen := a.source
@@ -34,12 +34,14 @@ func (a *app) sourceSwitcher(c *ui.Context) {
 	} else {
 		b.Background(ui.Transparent)
 	}
+	glassControl(b, false)
 	b.Children(func() {
 		ui.Text(c, a.sourceDisplayName()).FontSize(12.5).FontWeight(600).Grow(1).MinWidth(0).SingleLine()
 		symbol(c, "chevron.down", 10, appleMuted)
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Margin(6, 0, 0, 0).Padding(5).Gap(1).MinWidth(204).Radius(12).Background(appleSurface).Border(.5, appleHairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, .2))
+		panel.Margin(6, 0, 0, 0).Padding(5).Gap(1).MinWidth(204).Radius(16).Background(appleSurface).Border(.5, appleHairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, .2))
+		glassPane(panel, .15)
 		if a.pluginManager != nil {
 			for _, m := range a.pluginManager.Manifests() {
 				if !a.pluginManager.Enabled(m.ID) {
@@ -91,6 +93,7 @@ func (a *app) sidebarSearch(c *ui.Context) {
 	} else {
 		field.Background(ui.RGBA(0, 0, 0, .04)).Border(.5, appleHairline)
 	}
+	glassField(field)
 	field.Children(func() {
 		end := float32(10)
 		if a.query != "" {
@@ -107,7 +110,12 @@ func (a *app) sidebarSearch(c *ui.Context) {
 	})
 }
 func (a *app) musicSidebar(c *ui.Context) {
-	ui.Column(c).Width(musicSidebarWidth).FillHeight().Padding(14).Gap(4).Background(appleCanvas).Children(func() {
+	pane := ui.Column(c).Width(musicSidebarWidth).FillHeight().Padding(14).Gap(4).Background(appleCanvas)
+	if liquidGlass() {
+		pane.Margin(10, 0, 10, 10).Radius(26)
+		glassPane(pane, .45)
+	}
+	pane.Children(func() {
 		ui.Box(c).Height(max(float32(44), c.TitleBar().Height+4) - 14).Shrink(0)
 		if a.sourceHas("search") {
 			a.sidebarSearch(c)

@@ -44,10 +44,14 @@ var (
 
 // button / primaryButton 统一给可点击控件加手型光标。
 func button(c *ui.Context, label string) ui.Element {
-	return ui.Button(c, label).Cursor(ui.CursorPointer)
+	return glassControl(ui.Button(c, label).Cursor(ui.CursorPointer), false)
 }
 func primaryButton(c *ui.Context, label string) ui.Element {
-	return ui.PrimaryButton(c, label).Cursor(ui.CursorPointer)
+	b := ui.PrimaryButton(c, label).Cursor(ui.CursorPointer)
+	if liquidGlass() {
+		return glassControl(b, true).TextColor(appleInk)
+	}
+	return b
 }
 
 func (a *app) view(c *ui.Context) {
@@ -72,29 +76,32 @@ func (a *app) view(c *ui.Context) {
 		a.fullscreenVideoView(c)
 		return
 	}
-	ui.Row(c).Fill().Gap(0).Background(palette.Background).Children(func() {
-		if !a.portrait && !a.sidebarCollapsed {
-			a.sidebar(c)
-		}
-		ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
-			if !a.portrait {
-				a.header(c)
+	ui.Box(c).Fill().Background(palette.Background).Children(func() {
+		glassBackdrop(c)
+		ui.Row(c).Fill().Gap(0).ZIndex(1).Children(func() {
+			if !a.portrait && !a.sidebarCollapsed {
+				a.sidebar(c)
 			}
-			if a.showPlayer && (a.player != nil || a.preparing || a.playMessage != "") {
-				a.playerView(c)
-			} else {
-				a.catalogView(c)
+			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+				if !a.portrait {
+					a.header(c)
+				}
+				if a.showPlayer && (a.player != nil || a.preparing || a.playMessage != "") {
+					a.playerView(c)
+				} else {
+					a.catalogView(c)
+				}
+				if !a.portrait {
+					a.footer(c)
+				}
+			})
+			if a.selected.ID != "" && !a.portrait {
+				a.detailView(c)
 			}
 			if !a.portrait {
-				a.footer(c)
+				a.windowControls(c)
 			}
 		})
-		if a.selected.ID != "" && !a.portrait {
-			a.detailView(c)
-		}
-		if !a.portrait {
-			a.windowControls(c)
-		}
 	})
 }
 func navIcon(name string) string {
@@ -136,6 +143,12 @@ func (a *app) sidebarItem(c *ui.Context, page, label string) {
 		item.Background(ui.RGBA(0, 0, 0, .04))
 	default:
 		item.Background(ui.Transparent)
+	}
+	if liquidGlass() {
+		item.Height(38).Radius(12)
+		if active {
+			glassSelection(item)
+		}
 	}
 	item.Children(func() {
 		ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -409,7 +422,12 @@ func seasonLabel(s catalog.Series) string {
 	return "第 1 季"
 }
 func (a *app) detailView(c *ui.Context) {
-	ui.Column(c).Width(300).FillHeight().Background(appleCanvas).BorderWidth(0, 0, 0, 0).BorderColor(appleHairline).Padding(max(float32(48), c.TitleBar().Height+8), 16, 20, 16).Gap(12).Children(func() {
+	pane := ui.Column(c).Width(300).FillHeight().Background(appleCanvas).BorderWidth(0, 0, 0, 0).BorderColor(appleHairline).Padding(max(float32(48), c.TitleBar().Height+8), 16, 20, 16).Gap(12)
+	if liquidGlass() {
+		pane.Margin(10, 10, 10, 0).Radius(26)
+		glassPane(pane, .55)
+	}
+	pane.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "剧集详情").FontWeight(600).FontSize(17).TextColor(appleInk).Grow(1)
 			button(c, "").Label("收起").OnClick(func() {
@@ -447,7 +465,10 @@ func (a *app) detailView(c *ui.Context) {
 						if number <= 0 {
 							number = i + 1
 						}
-						button(c.Key("season-"+sn.ID), fmt.Sprint(number)).Height(32).Radius(8).Padding(4, 8).Justify(ui.Center).AlignItems(ui.Center).Background(bg).TextColor(tc).Label(fmt.Sprintf("选择第%d季", number)).OnClick(func() { a.selectSeries(sn, false) })
+						choice := button(c.Key("season-"+sn.ID), fmt.Sprint(number)).Height(32).Radius(8).Padding(4, 8).Justify(ui.Center).AlignItems(ui.Center).Background(bg).TextColor(tc).Label(fmt.Sprintf("选择第%d季", number)).OnClick(func() { a.selectSeries(sn, false) })
+						if liquidGlass() {
+							glassControl(choice, active).TextColor(appleInk).Radius(12)
+						}
 					}
 				})
 			})
@@ -479,7 +500,10 @@ func (a *app) detailView(c *ui.Context) {
 						bg = appleBlue
 						text = appleSurface
 					}
-					button(c.Key(ep.ID), fmt.Sprint(ep.Number)).Height(36).Radius(8).Background(bg).TextColor(text).Label(fmt.Sprintf("播放第%d集", ep.Number)).OnClick(func() { a.startEpisode(a.selected, a.episodes, idx, 0) })
+					choice := button(c.Key(ep.ID), fmt.Sprint(ep.Number)).Height(36).Radius(8).Background(bg).TextColor(text).Label(fmt.Sprintf("播放第%d集", ep.Number)).OnClick(func() { a.startEpisode(a.selected, a.episodes, idx, 0) })
+					if liquidGlass() {
+						glassControl(choice, ep.ID == a.playingEpisode.ID).TextColor(appleInk).Radius(12)
+					}
 				}
 			})
 		})
@@ -610,7 +634,12 @@ func (a *app) footer(c *ui.Context) {
 	if a.player == nil && !a.preparing && a.playMessage == "" {
 		return
 	}
-	ui.Row(c).FillWidth().Height(76).Padding(10, 24).Gap(12).AlignItems(ui.Center).Background(appleCanvas).BorderWidth(.5, 0, 0, 0).BorderColor(appleHairline).Children(func() {
+	bar := ui.Row(c).FillWidth().Height(76).Padding(10, 24).Gap(12).AlignItems(ui.Center).Background(appleCanvas).BorderWidth(.5, 0, 0, 0).BorderColor(appleHairline)
+	if liquidGlass() {
+		bar.Margin(0, 18, 12, 18).Radius(24)
+		glassLightBar(bar)
+	}
+	bar.Children(func() {
 		ui.Box(c).Size(38, 52).Radius(5).Background(appleSurface).Center().Children(func() {
 			if b := a.cover(a.playingSeries.Cover); b != nil {
 				ui.Image(c, b).Fill().Fit(ui.Cover).Radius(5)

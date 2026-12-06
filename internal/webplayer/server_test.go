@@ -46,7 +46,12 @@ func TestHTMLSourceEscaping(t *testing.T) {
 			t.Fatalf("media must stay in a single video element, found %s", part)
 		}
 	}
-	if strings.Contains(html, "<video") && strings.Contains(html, " controls") {
+	_, videoMarkup, found := strings.Cut(html, "<video")
+	if !found {
+		t.Fatal("missing video element")
+	}
+	videoTag, _, _ := strings.Cut(videoMarkup, ">")
+	if strings.Contains(videoTag, " controls") {
 		t.Fatal("native video controls must be hidden; the app draws its own")
 	}
 }

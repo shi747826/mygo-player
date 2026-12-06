@@ -51,17 +51,17 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 
 		pluginPageCaption(c, "安装来源插件")
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			primaryButton(c, "选择插件 ZIP…").Key("pick-plugin-zip").Disabled(a.pluginBusy).OnClick(func() { a.choosePluginPackage(false) })
-			button(c, "选择文件夹…").Key("pick-plugin-folder").Disabled(a.pluginBusy).OnClick(func() { a.choosePluginPackage(true) })
+			primaryButton(c.Key("pick-plugin-zip"), "选择插件 ZIP…").Disabled(a.pluginBusy).OnClick(func() { a.choosePluginPackage(false) })
+			button(c.Key("pick-plugin-folder"), "选择文件夹…").Disabled(a.pluginBusy).OnClick(func() { a.choosePluginPackage(true) })
 			if a.pluginBusy && a.pluginInstallCancel != nil && !a.pluginUpdating {
-				button(c, "取消安装").Key("cancel-plugin-install").OnClick(a.cancelPluginInstall)
+				button(c.Key("cancel-plugin-install"), "取消安装").OnClick(a.cancelPluginInstall)
 			} else {
-				button(c, "刷新").Key("reload-plugins").Disabled(a.pluginBusy).OnClick(a.reloadPlugins)
+				button(c.Key("reload-plugins"), "刷新").Disabled(a.pluginBusy).OnClick(a.reloadPlugins)
 			}
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("plugin-package-path"), &a.pluginPath).Grow(1).MinWidth(0).Placeholder("粘贴 GitHub 仓库或 Release 链接").Label("GitHub 链接")
-			button(c, "从链接安装").Key("install-plugin").Disabled(a.pluginBusy || strings.TrimSpace(a.pluginPath) == "").OnClick(func() { a.installPlugin(strings.TrimSpace(a.pluginPath)) })
+			button(c.Key("install-plugin"), "从链接安装").Disabled(a.pluginBusy || strings.TrimSpace(a.pluginPath) == "").OnClick(func() { a.installPlugin(strings.TrimSpace(a.pluginPath)) })
 		})
 		ui.Text(c, "私有仓库使用已登录的 GitHub CLI 或 GH_TOKEN。").FontSize(12).TextColor(appleMuted).Wrap()
 
@@ -69,7 +69,7 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.pluginMessage).Grow(1).MinWidth(0).FontSize(12).TextColor(appleBlue).Wrap().Margin(4, 4, 0, 4)
 				if a.pluginBusy && a.pluginUpdating && a.pluginInstallCancel != nil {
-					button(c, "取消更新").Key("cancel-plugin-update").OnClick(a.cancelPluginInstall)
+					button(c.Key("cancel-plugin-update"), "取消更新").OnClick(a.cancelPluginInstall)
 				}
 			})
 		}
@@ -113,12 +113,12 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 								if selected {
 									label = "使用中"
 								}
-								button(c, label).Key("use-plugin-" + m.ID).Disabled(selected || a.pluginBusy).OnClick(func() { a.chooseSource(m.ID) })
-								button(c, "关闭").Key("disable-plugin-" + m.ID).Disabled(a.pluginBusy).OnClick(func() { a.setPluginEnabled(m.ID, false) })
+								button(c.Key("use-plugin-"+m.ID), label).Disabled(selected || a.pluginBusy).OnClick(func() { a.chooseSource(m.ID) })
+								button(c.Key("disable-plugin-"+m.ID), "关闭").Disabled(a.pluginBusy).OnClick(func() { a.setPluginEnabled(m.ID, false) })
 							} else {
-								primaryButton(c, "开启").Key("enable-plugin-" + m.ID).Disabled(a.pluginBusy).OnClick(func() { a.setPluginEnabled(m.ID, true) })
+								primaryButton(c.Key("enable-plugin-"+m.ID), "开启").Disabled(a.pluginBusy).OnClick(func() { a.setPluginEnabled(m.ID, true) })
 							}
-							button(c, "更新…").Key("update-plugin-" + m.ID).Disabled(a.pluginBusy).OnClick(func() {
+							button(c.Key("update-plugin-"+m.ID), "更新…").Disabled(a.pluginBusy).OnClick(func() {
 								a.pluginUpdateLink = ""
 								if a.pluginUpdateID == m.ID {
 									a.pluginUpdateID = ""
@@ -127,7 +127,7 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 								}
 							})
 							if !a.pluginManager.IsBundled(m.ID) {
-								button(c, "卸载").Key("uninstall-plugin-" + m.ID).Disabled(a.pluginBusy).OnClick(func() { a.uninstallPlugin(m.ID) })
+								button(c.Key("uninstall-plugin-"+m.ID), "卸载").Disabled(a.pluginBusy).OnClick(func() { a.uninstallPlugin(m.ID) })
 							}
 						})
 					})
@@ -153,7 +153,7 @@ func (a *app) pluginUpdateOptions(c *ui.Context, id string) {
 		} else {
 			ui.Text(c, "使用已保存的 GitHub 来源").Grow(1).MinWidth(0).FontSize(12).TextColor(appleMuted).Wrap()
 		}
-		button(c, "检查并更新").Key("check-plugin-update-" + id).
+		button(c.Key("check-plugin-update-"+id), "检查并更新").
 			Disabled(a.pluginBusy || (source == "" && strings.TrimSpace(a.pluginUpdateLink) == "")).OnClick(func() {
 			input := ""
 			if source == "" {
@@ -161,7 +161,7 @@ func (a *app) pluginUpdateOptions(c *ui.Context, id string) {
 			}
 			a.updatePlugin(id, input)
 		})
-		button(c, "选择新版 ZIP…").Key("pick-plugin-update-" + id).Disabled(a.pluginBusy).OnClick(func() {
+		button(c.Key("pick-plugin-update-"+id), "选择新版 ZIP…").Disabled(a.pluginBusy).OnClick(func() {
 			a.choosePluginPackageFor(id, false)
 		})
 	})
