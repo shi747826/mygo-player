@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -317,5 +318,80 @@ func TestPlayerCommandsAndState(t *testing.T) {
 	}
 	if _, err := Open(filepath.Join(t.TempDir(), "missing.mp4"), nil); err == nil {
 		t.Fatal("missing path accepted")
+	}
+}
+
+func TestHLSAssetsAndProxy(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/list.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n"))
+		case "/seg0.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
+			w.Header().Set("Accept-Ranges", "bytes")
+			if r.Header.Get("Range") == "bytes=0-3" {
+				w.Header().Set("Content-Range", "bytes 0-3/8")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("0123"))
+				return
+			}
+			_, _ = w.Write([]byte("01234567"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	b := testBridge(t, nil, nil)
+
+	// /hls.js requires token and serves embedded JavaScript.
+	req := httptest.NewRequest(http.MethodGet, b.origin+"/hls.js?token="+b.token, nil)
+	rec := httptest.NewRecorder()
+	b.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") || rec.Body.Len() == 0 {
+		t.Fatalf("/hls.js: code=%d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, b.origin+"/hls.js?token=wrong", nil)
+	rec = httptest.NewRecorder()
+	b.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("/hls.js bad token: got %d want 403", rec.Code)
+	}
+
+	// /hls-proxy streams playlist and forwards Range requests.
+	req = httptest.NewRequest(http.MethodGet, b.origin+"/hls-proxy?token="+b.token+"&u="+url.QueryEscape(upstream.URL+"/list.m3u8"), nil)
+	rec = httptest.NewRecorder()
+	b.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/vnd.apple.mpegurl" || !strings.Contains(rec.Body.String(), "#EXTM3U") {
+		t.Fatalf("/hls-proxy playlist: code=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, b.origin+"/hls-proxy?token="+b.token+"&u="+url.QueryEscape(upstream.URL+"/seg0.ts"), nil)
+	req.Header.Set("Range", "bytes=0-3")
+	rec = httptest.NewRecorder()
+	b.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "0123" || rec.Header().Get("Content-Range") != "bytes 0-3/8" {
+		t.Fatalf("/hls-proxy range: code=%d range=%q body=%q", rec.Code, rec.Header().Get("Content-Range"), rec.Body.String())
+	}
+
+	// Reject non-HTTP(S) schemes and invalid methods.
+	for _, tc := range []struct {
+		method string
+		target string
+		want   int
+	}{
+		{http.MethodGet, "/hls-proxy?token=" + b.token + "&u=" + url.QueryEscape("file:///etc/passwd"), http.StatusBadRequest},
+		{http.MethodGet, "/hls-proxy?token=" + b.token + "&u=", http.StatusBadRequest},
+		{http.MethodPost, "/hls-proxy?token=" + b.token + "&u=" + url.QueryEscape(upstream.URL+"/list.m3u8"), http.StatusMethodNotAllowed},
+		{http.MethodGet, "/hls-proxy?token=wrong&u=" + url.QueryEscape(upstream.URL+"/list.m3u8"), http.StatusForbidden},
+	} {
+		req = httptest.NewRequest(tc.method, b.origin+tc.target, nil)
+		rec = httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s: got %d want %d", tc.method, tc.target, rec.Code, tc.want)
+		}
 	}
 }

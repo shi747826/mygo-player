@@ -72,6 +72,10 @@ func (c *Client) Resolve(ctx context.Context, id, quality string) (out pluginapi
 	err = c.call(ctx, "Resolve", params{ID: id, Quality: quality}, &out)
 	return
 }
+func (c *Client) ResolvePrefetch(ctx context.Context, id, quality string) (out pluginapi.Media, err error) {
+	err = c.call(ctx, "Resolve", params{ID: id, Quality: quality, Prefetch: true}, &out)
+	return
+}
 func (c *Client) Release(ctx context.Context, sessionID string) error {
 	return c.call(ctx, "Release", params{SessionID: sessionID}, nil)
 }

@@ -52,6 +52,21 @@ func TestPlayerMediaLifecycleScript(t *testing.T) {
 	}
 }
 
+func TestPlayerHLSFallbackScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is only needed for browser-script regression checks")
+	}
+	html := playerHTML("http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fclip.m3u8", "/state?token=fixture")
+	script := strings.Split(strings.Split(html, "<script>")[1], "</script>")[0]
+	input, _ := json.Marshal(map[string]string{"script": script})
+	cmd := exec.Command(node, "-e", hlsHarness)
+	cmd.Stdin = strings.NewReader(string(input))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hls fallback regression: %v\n%s", err, out)
+	}
+}
+
 const lifecycleHarness = `
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
@@ -304,5 +319,75 @@ function setup(play,fetcher=()=>Promise.resolve({ok:true})){
  assert.equal(requests.length,3);assert.equal(requests[2].state.currentTime,0);
  requests[2].resolve({ok:true});await turn();
  console.log('pause intent, autoplay fallback, and ordered status reporting verified');
+})().catch(error=>{console.error(error);process.exitCode=1});
+`
+
+const hlsHarness = `
+const vm=require('node:vm'),assert=require('node:assert/strict');
+const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const turn=()=>new Promise(setImmediate);
+function run(canPlayHls){
+  const instances=[];
+  class FakeHls{
+    static isSupported(){return true;}
+    static Events={ERROR:'hlsError'};
+    static ErrorTypes={NETWORK_ERROR:'networkError',MEDIA_ERROR:'mediaError'};
+    constructor(cfg){this.cfg=cfg;this.handlers={};this.destroyed=false;this.stopped=false;this.startLoadCalls=0;instances.push(this);}
+    on(ev,fn){this.handlers[ev]=fn;}
+    loadSource(u){this.source=u;}
+    attachMedia(v){this.media=v;}
+    stopLoad(){this.stopped=true;}
+    startLoad(){this.startLoadCalls+=1;}
+    recoverMediaError(){this.recovered=true;}
+    destroy(){this.destroyed=true;}
+  }
+  const video={currentTime:0,duration:120,readyState:0,error:null,paused:true,ended:false,muted:false,volume:1,playbackRate:1,defaultPlaybackRate:1,src:'',listeners:{},
+    canPlayType(t){return t==='application/vnd.apple.mpegurl'?canPlayHls:'';},
+    addEventListener(n,fn){(this.listeners[n]??=[]).push(fn);},
+    removeAttribute(k){if(k==='src')this.src='';},
+    load(){},play(){return Promise.resolve();},pause(){this.paused=true;}};
+  const window={Hls:FakeHls,addEventListener(){}};
+  const requests=[];
+  const stubEl={textContent:'',hidden:false,firstChild:null,style:{setProperty(){}},dataset:{},classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},appendChild(){},removeChild(){},replaceChildren(){},querySelectorAll(){return [];},contains(){return false;}};
+  const document={documentElement:{clientWidth:900},body:stubEl,head:stubEl,getElementById:id=>id==='video'?video:stubEl,createElement:()=>stubEl,createElementNS:()=>stubEl,querySelectorAll:()=>[],addEventListener(){}};
+  vm.runInNewContext(script,{document,window,URL,fetch:(url,options)=>{if(options&&options.body)requests.push({url,...JSON.parse(options.body)});return Promise.resolve({ok:true,headers:{get:()=>''}});},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},console});
+  return {video,window,instances,requests};
+}
+(async()=>{
+  // 1) Non-native HLS browser (Windows WebView2): uses hls.js and proxies XHR through /hls-proxy.
+  const win=run('');
+  await turn();
+  assert.equal(win.instances.length,1);
+  assert.equal(win.instances[0].source,'http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fclip.m3u8');
+  assert.equal(win.instances[0].media,win.video);
+  let opened=null;
+  win.instances[0].cfg.xhrSetup({open:(m,u,a)=>{opened={m,u,a};}},'http://127.0.0.1:54321/seg?u=test');
+  assert.deepEqual(opened,{m:'GET',u:'/hls-proxy?token=fixture&u=http%3A%2F%2F127.0.0.1%3A54321%2Fseg%3Fu%3Dtest',a:true});
+  // Begin switch stops loading; switching to MP4 destroys hls.js and uses video.src directly.
+  win.window.playerBeginSwitch();
+  assert.equal(win.instances[0].stopped,true);
+  win.window.playerLoad('https://cdn.invalid/video.mp4',0);
+  assert.equal(win.instances[0].destroyed,true);
+  assert.equal(win.video.src,'https://cdn.invalid/video.mp4');
+  // Switching back to HLS creates a fresh instance; up to three fatal network errors retry, then it fails.
+  win.window.playerLoad('http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fep2.m3u8',12);
+  await turn();
+  assert.equal(win.instances.length,2);
+  assert.equal(win.instances[1].cfg.startPosition,12);
+  for(let attempt=1;attempt<=3;attempt+=1){
+    win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError'});
+    assert.equal(win.instances[1].startLoadCalls,attempt);
+    assert.equal(win.instances[1].destroyed,false);
+  }
+  win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError'});
+  assert.equal(win.instances[1].destroyed,true);
+  await turn();
+  assert.equal(win.requests.at(-1).error,4);
+  // 2) Native HLS browser (macOS WKWebView): skips hls.js and sets video.src directly.
+  const mac=run('maybe');
+  await turn();
+  assert.equal(mac.instances.length,0);
+  assert.equal(mac.video.src,'http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fclip.m3u8');
+  console.log('hls.js fallback, proxy xhrSetup, switch cleanup, recovery and native bypass verified');
 })().catch(error=>{console.error(error);process.exitCode=1});
 `

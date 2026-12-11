@@ -159,12 +159,28 @@ func savePreferences(dataDir string, p preferences) error {
 	}
 	data = append(data, '\n')
 	target := preferencesPath(dataDir)
-	temp := target + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dataDir, ".preferences-*")
+	if err != nil {
+		return err
+	}
+	temp := tmp.Name()
+	defer os.Remove(temp)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, target); err != nil {
-		os.Remove(temp)
 		return err
 	}
 	return nil
@@ -196,7 +212,11 @@ func (a *app) applyPreferences(p preferences) {
 		a.quality = p.Quality
 		a.qualityChosen = true
 	}
+	a.prefsMu.Lock()
 	a.prefsSaved = p
+	a.prefsQueued = p
+	a.prefsDirty = false
+	a.prefsMu.Unlock()
 	if a.win != nil && a.pinned {
 		a.win.SetAlwaysOnTop(true)
 	}
@@ -209,17 +229,30 @@ func (a *app) savePrefs() {
 		return
 	}
 	next := a.currentPreferences()
-	if next == a.prefsSaved {
-		return
-	}
-	a.prefsSaved = next
 	dir := a.dataDir
 	a.prefsMu.Lock()
+	if !a.prefsDirty && next == a.prefsSaved {
+		a.prefsMu.Unlock()
+		return
+	}
+	if a.prefsDirty && next == a.prefsQueued {
+		a.prefsMu.Unlock()
+		return
+	}
+	a.prefsQueued = next
+	a.prefsDirty = true
 	if a.prefsTimer != nil {
 		a.prefsTimer.Stop()
 	}
 	a.prefsTimer = time.AfterFunc(600*time.Millisecond, func() {
-		_ = savePreferences(dir, next)
+		if err := savePreferences(dir, next); err == nil {
+			a.prefsMu.Lock()
+			if a.prefsQueued == next {
+				a.prefsSaved = next
+				a.prefsDirty = false
+			}
+			a.prefsMu.Unlock()
+		}
 	})
 	a.prefsMu.Unlock()
 }
@@ -229,18 +262,24 @@ func (a *app) flushPrefs() {
 	if a.dataDir == "" {
 		return
 	}
+	current := a.currentPreferences()
 	a.prefsMu.Lock()
 	if a.prefsTimer != nil {
 		a.prefsTimer.Stop()
 		a.prefsTimer = nil
 	}
+	needWrite := a.prefsDirty || current != a.prefsSaved
 	a.prefsMu.Unlock()
-	current := a.currentPreferences()
-	if current == a.prefsSaved {
+	if !needWrite {
 		return
 	}
-	_ = savePreferences(a.dataDir, current)
-	a.prefsSaved = current
+	if err := savePreferences(a.dataDir, current); err == nil {
+		a.prefsMu.Lock()
+		a.prefsSaved = current
+		a.prefsQueued = current
+		a.prefsDirty = false
+		a.prefsMu.Unlock()
+	}
 }
 
 // cleanQuality 只接受播放器可能给出的短标签，避免坏文件把任意字符串带进请求。

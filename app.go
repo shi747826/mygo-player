@@ -108,8 +108,18 @@ type app struct {
 	danmakuSpeed                              string
 	danmakuOpacity                            int
 	prefsSaved                                preferences
+	prefsQueued                               preferences
+	prefsDirty                                bool
 	prefsTimer                                *time.Timer
 	prefsMu                                   sync.Mutex
+	pendingRelease                            *time.Timer
+	pendingReleaseMedia                       *preparedEpisode
+	progressSaveMu                            sync.Mutex
+	progressSavePending                       bool
+	progressSaveStore                         *catalog.Client
+	progressSaveData                          catalog.Progress
+	lastControlPlayer                         *webplayer.Player
+	lastControlDigest                         controlConfigDigest
 	danmakuNote                               string
 	danmakuEpisode                            string
 	accSyncNote                               string
@@ -125,6 +135,9 @@ type app struct {
 	showPlayer                                bool
 	covers                                    map[string]*ui.Bitmap
 	coverUsed                                 map[string]int64
+	coverBytes                                map[string]int64
+	coverTotalBytes                           int64
+	coverFailed                               map[string]time.Time
 	coverSeq                                  int64
 	prefetchPaused                            bool
 	prefetchSeeded                            bool
@@ -146,9 +159,10 @@ type app struct {
 }
 
 type preparedEpisode struct {
-	media    pluginapi.Media
-	source   plugins.Source
-	released sync.Once
+	media      pluginapi.Media
+	source     plugins.Source
+	preparedAt time.Time
+	released   sync.Once
 }
 
 func (p *preparedEpisode) close() {
@@ -282,7 +296,7 @@ func (a *app) loadPage(page string, more bool) {
 		a.busy = false
 		return
 	}
-	if a.pluginManager != nil && a.pluginClients[a.source] == nil {
+	if a.pluginManager != nil && !a.hasPluginClient(a.source) {
 		cancel()
 		a.busy = false
 		a.page = "插件"
@@ -516,6 +530,9 @@ func (a *app) selectSeries(s catalog.Series, play bool) {
 	a.detailBusy = true
 	a.detailMessage = ""
 	a.message = ""
+	if play && s.Title != "" {
+		a.message = "正在加载《" + s.Title + "》…"
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
 	a.detailCancel = cancel
 	source := a.sourceAPI()
@@ -549,6 +566,9 @@ func (a *app) selectSeries(s catalog.Series, play bool) {
 			a.detailBusy = false
 			if epRes.err != nil {
 				a.detailMessage = friendly(epRes.err)
+				if play {
+					a.message = a.detailMessage
+				}
 				if a.smoke {
 					a.failSmoke("episode list failed")
 				}
@@ -577,14 +597,21 @@ func (a *app) selectSeries(s catalog.Series, play bool) {
 			switch {
 			case merged.ReleaseState == catalog.ReleaseUpcoming:
 				a.detailMessage = upcomingText(merged.ReleaseNote)
+				if play {
+					a.message = a.detailMessage
+				}
 				// 角标只说「更新至0集」时，用日历里的真实上线时间补强。
 				a.applyCalendarHint(id, merged.ID)
 			case len(epRes.eps) == 0:
 				a.detailMessage = "分集暂不可用，请稍后再试"
+				if play {
+					a.message = a.detailMessage
+				}
 				// 用上新日历做第二重证据：日历预告了上线时间才改判待上线。
 				a.applyCalendarHint(id, merged.ID)
 			}
 			if play && len(epRes.eps) > 0 {
+				a.message = ""
 				idx, pos := resumeTarget(a.library, s.ID, epRes.eps)
 				playing := merged
 				if s.Title != "" {
@@ -695,13 +722,15 @@ func (a *app) beginEpisodeSwitch() {
 		a.playCancel()
 		a.playCancel = nil
 	}
-	a.saveProgress()
-	if a.player != nil {
-		a.player.BeginSourceSwitch()
-	}
 	if a.danmakuCancel != nil {
 		a.danmakuCancel()
 		a.danmakuCancel = nil
+	}
+	a.releasePreviousMedia(nil, false)
+	a.saveProgress()
+	if a.player != nil {
+		a.player.BeginSourceSwitch()
+		a.player.SetDanmaku(nil)
 	}
 	a.resumePending = false
 	a.observedPlaying = false
@@ -714,7 +743,10 @@ func (a *app) beginEpisodeSwitch() {
 func retryablePlayback(err error) bool {
 	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, pluginapi.ErrAnonymousLimited) && !errors.Is(err, pluginapi.ErrAuthRequired) &&
-		!errors.Is(err, pluginapi.ErrContentUnavailable) && !errors.Is(err, pluginapi.ErrDRMProtected)
+		!errors.Is(err, pluginapi.ErrContentUnavailable) && !errors.Is(err, pluginapi.ErrDRMProtected) &&
+		!errors.Is(err, pluginapi.ErrUnsupported) && !errors.Is(err, pluginapi.ErrNotFound) &&
+		!errors.Is(err, pluginapi.ErrProtocol) && !errors.Is(err, pluginapi.ErrInvalidOptions) &&
+		!errors.Is(err, plugins.ErrWorkerExited)
 }
 
 // All sources enter the same native playback, quality, controls and episode flow.
@@ -758,9 +790,8 @@ func (a *app) adoptMedia(id int, prep *preparedEpisode, pos float64, playWhenRea
 	}
 	previous := a.activeMedia
 	a.activeMedia = prep
-	if switching && previous != nil && previous != prep {
-		// The previous video layer stays until the crossfade completes.
-		time.AfterFunc(20*time.Second, previous.close)
+	if previous != nil && previous != prep {
+		a.releasePreviousMedia(previous, switching)
 	}
 	a.player = p
 	// A swapped source keeps reporting the previous episode until the new
@@ -1035,6 +1066,26 @@ func (a *app) retry() {
 		}
 	}
 }
+func (a *app) releasePreviousMedia(previous *preparedEpisode, delay bool) {
+	if a.pendingRelease != nil {
+		a.pendingRelease.Stop()
+		a.pendingRelease = nil
+	}
+	if a.pendingReleaseMedia != nil {
+		a.pendingReleaseMedia.close()
+		a.pendingReleaseMedia = nil
+	}
+	if previous == nil {
+		return
+	}
+	if !delay {
+		previous.close()
+		return
+	}
+	a.pendingReleaseMedia = previous
+	a.pendingRelease = time.AfterFunc(2*time.Second, previous.close)
+}
+
 func (a *app) saveProgress() {
 	if a.player == nil || !a.observedPlaying || a.playingSeries.ID == "" {
 		return
@@ -1050,6 +1101,47 @@ func (a *app) saveProgress() {
 		a.library.History[p.Series.ID] = p
 	}
 	a.lastSave = time.Now()
+}
+
+func (a *app) saveProgressAsync() {
+	if a.player == nil || !a.observedPlaying || a.playingSeries.ID == "" {
+		return
+	}
+	pos := a.effectivePosition()
+	if !validPosition(pos) {
+		return
+	}
+	p := catalog.Progress{Series: a.playingSeries, Episode: a.playingEpisode, Position: pos, UpdatedAt: time.Now()}
+	a.library.History[p.Series.ID] = p
+	a.lastSave = time.Now()
+	store := a.store()
+	a.progressSaveMu.Lock()
+	a.progressSaveStore = store
+	a.progressSaveData = p
+	if a.progressSavePending {
+		a.progressSaveMu.Unlock()
+		return
+	}
+	a.progressSavePending = true
+	a.progressSaveMu.Unlock()
+	go func() {
+		for {
+			a.progressSaveMu.Lock()
+			st := a.progressSaveStore
+			pr := a.progressSaveData
+			a.progressSavePending = false
+			a.progressSaveMu.Unlock()
+			if st != nil {
+				_ = st.SaveProgress(pr)
+			}
+			a.progressSaveMu.Lock()
+			if !a.progressSavePending {
+				a.progressSaveMu.Unlock()
+				return
+			}
+			a.progressSaveMu.Unlock()
+		}
+	}()
 }
 func (a *app) effectivePosition() float64 {
 	if a.resumePending {
@@ -1085,6 +1177,11 @@ func (a *app) stopPlayer() {
 		a.playCancel()
 		a.playCancel = nil
 	}
+	if a.danmakuCancel != nil {
+		a.danmakuCancel()
+		a.danmakuCancel = nil
+	}
+	a.releasePreviousMedia(nil, false)
 	a.saveProgress()
 	if a.player != nil {
 		a.player.Close()
@@ -1192,7 +1289,11 @@ func (a *app) advancePlayback() {
 		a.playMessage = ""
 	}
 	if e := p.Err(); e != nil {
-		a.playMessage = "视频播放失败：系统可能不支持该视频编码，或网络连接已中断。可换画质后重试。"
+		if msg := strings.TrimSpace(e.Error()); msg != "" {
+			a.playMessage = msg
+		} else {
+			a.playMessage = "视频播放失败：系统可能不支持该视频编码，或网络连接已中断。可换画质后重试。"
+		}
 		if a.smoke {
 			a.failSmoke("native decoder error")
 		}
@@ -1209,7 +1310,9 @@ func (a *app) advancePlayback() {
 	}
 	if rate := p.Rate(); rate > 0 {
 		a.rate = rate
-		a.volume = p.Volume()
+		if v := p.Volume(); v > 0 || a.volume == 0 {
+			a.volume = v
+		}
 		a.savePrefs()
 	}
 	if a.resumePending {
@@ -1237,7 +1340,7 @@ func (a *app) advancePlayback() {
 		a.observedPlaying = true
 	}
 	if time.Since(a.lastSave) >= 5*time.Second {
-		a.saveProgress()
+		a.saveProgressAsync()
 	}
 	if a.smoke {
 		pos := p.Position().Seconds()
@@ -1312,6 +1415,8 @@ func friendly(e error) string {
 		return "内容已下架或当前不可访问。"
 	case errors.Is(e, pluginapi.ErrTransport):
 		return "无法连接数据源，请检查网络后重试。"
+	case errors.Is(e, plugins.ErrWorkerExited):
+		return "当前数据源插件意外退出，请重试或重新启用插件。"
 	case errors.Is(e, pluginapi.ErrUnsupported):
 		return "当前插件未提供此功能。"
 	}

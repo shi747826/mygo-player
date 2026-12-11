@@ -61,9 +61,18 @@ func (c *Client) open() error {
 		}
 	}
 	c.library = cloneLibrary(*lib)
+	before := len(c.library.History)
 	pruneHistory(c.library.History)
-	// 旧文件也收紧权限；裁剪超量历史一并持久化。
-	return c.persist(c.library)
+	pruned := len(c.library.History) != before
+	needChmod := false
+	if info, err := os.Stat(c.path); err == nil && info.Mode().Perm()&0077 != 0 {
+		needChmod = true
+	}
+	if pruned || needChmod {
+		// 旧文件收紧权限；裁剪超量历史一并持久化。
+		return c.persist(c.library)
+	}
+	return nil
 }
 
 // Library 返回独立快照，调用方修改 map 不影响客户端。

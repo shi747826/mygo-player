@@ -16,8 +16,8 @@ func (a *app) startDanmakuLoad(p *webplayer.Player, seriesID, episodeID string) 
 	}
 	a.danmakuEpisode = episodeID
 	a.danmakuNote = ""
+	p.SetDanmaku(nil)
 	if !a.sourceHas("danmaku") {
-		p.SetDanmaku(nil)
 		p.SetDanmakuVisible(false)
 		return
 	}
@@ -34,10 +34,12 @@ func (a *app) startDanmakuLoad(p *webplayer.Player, seriesID, episodeID string) 
 			}
 			if err != nil && len(cues) == 0 {
 				a.danmakuNote = "弹幕暂时读不到"
+				p.SetDanmaku(nil)
 				return
 			}
 			if len(cues) == 0 {
 				a.danmakuNote = "本集暂无弹幕"
+				p.SetDanmaku(nil)
 				return
 			}
 			a.danmakuNote = ""

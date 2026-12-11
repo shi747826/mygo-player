@@ -21,26 +21,31 @@ type prefetchEntry struct {
 	err       error
 	at        time.Time
 	sessionID string
+	consumed  bool
 }
 
 type prefetchParams struct {
-	ID      string `json:"ID"`
-	Quality string `json:"quality"`
+	ID       string `json:"ID"`
+	Quality  string `json:"quality"`
+	Prefetch bool   `json:"prefetch,omitempty"`
 }
 
-func prefetchKey(source, id string) string { return source + "\x00" + id }
+func prefetchKey(source, id, quality string) string { return source + "\x00" + id + "\x00" + quality }
 
 func (s *Service) prefetch(source, id, quality string) {
 	if source == "" || id == "" || s.ctx.Err() != nil {
 		return
 	}
-	key := prefetchKey(source, id)
+	if _, ok := s.entryOf(source); !ok {
+		return
+	}
+	key := prefetchKey(source, id, quality)
 	s.prefetchMu.Lock()
 	if _, ok := s.prefetching[key]; ok {
 		s.prefetchMu.Unlock()
 		return
 	}
-	if _, ok := s.entries[source]; !ok {
+	if existing, ok := s.ready[key]; ok && time.Since(existing.at) <= prefetchTTL {
 		s.prefetchMu.Unlock()
 		return
 	}
@@ -49,12 +54,26 @@ func (s *Service) prefetch(source, id, quality string) {
 	s.prefetchMu.Unlock()
 
 	go func() {
+		if s.prefetchSem != nil {
+			select {
+			case s.prefetchSem <- struct{}{}:
+				defer func() { <-s.prefetchSem }()
+			case <-s.ctx.Done():
+				s.prefetchMu.Lock()
+				delete(s.prefetching, key)
+				entry.err = s.ctx.Err()
+				close(entry.done)
+				s.prefetchMu.Unlock()
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
 		defer cancel()
-		params, _ := json.Marshal(prefetchParams{ID: id, Quality: quality})
+		params, _ := json.Marshal(prefetchParams{ID: id, Quality: quality, Prefetch: true})
 		raw, err := s.callSource(ctx, source, "Resolve", params)
 		s.prefetchMu.Lock()
 		entry.raw, entry.err = raw, err
+		entry.at = time.Now()
 		if err == nil {
 			entry.sessionID = sessionOf(raw)
 		}
@@ -62,7 +81,7 @@ func (s *Service) prefetch(source, id, quality string) {
 		if err != nil || s.ctx.Err() != nil {
 			// A failed or abandoned preparation owns no usable session.
 			entry.raw = nil
-		} else {
+		} else if !entry.consumed {
 			s.ready[key] = entry
 		}
 		close(entry.done)
@@ -72,9 +91,7 @@ func (s *Service) prefetch(source, id, quality string) {
 }
 
 func (s *Service) callSource(ctx context.Context, source, method string, params json.RawMessage) (json.RawMessage, error) {
-	s.prefetchMu.Lock()
-	e, ok := s.entries[source]
-	s.prefetchMu.Unlock()
+	e, ok := s.entryOf(source)
 	if !ok {
 		return nil, errors.New("来源不可用")
 	}
@@ -88,14 +105,15 @@ func (s *Service) takePrefetched(ctx context.Context, source string, params json
 	if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
 		return nil, false, nil
 	}
-	key := prefetchKey(source, p.ID)
+	key := prefetchKey(source, p.ID, p.Quality)
 	s.prefetchMu.Lock()
 	entry := s.ready[key]
-	if entry == nil {
-		entry = s.prefetching[key]
-	}
 	if entry != nil {
 		delete(s.ready, key)
+		entry.consumed = true
+	} else if inFlight := s.prefetching[key]; inFlight != nil && !inFlight.consumed {
+		entry = inFlight
+		entry.consumed = true
 	}
 	s.prefetchMu.Unlock()
 	if entry == nil {
@@ -104,7 +122,14 @@ func (s *Service) takePrefetched(ctx context.Context, source string, params json
 	select {
 	case <-entry.done:
 	case <-ctx.Done():
-		// The page gave up; the preparation may still finish and be pruned.
+		// The page gave up before preparation finished; hand ownership back to
+		// the ready pool so prunePrefetch can release the session if unused.
+		s.prefetchMu.Lock()
+		entry.consumed = false
+		if entry.raw != nil && entry.err == nil && s.ctx.Err() == nil {
+			s.ready[key] = entry
+		}
+		s.prefetchMu.Unlock()
 		return nil, true, ctx.Err()
 	case <-s.ctx.Done():
 		return nil, true, errors.New("应用已关闭")

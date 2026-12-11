@@ -10,7 +10,15 @@ import (
 	"mygo-player/pluginapi"
 )
 
-const episodeCacheAhead = 10
+const (
+	episodeCacheAhead     = 10
+	episodeReadyTTL       = 25 * time.Minute
+	maxBackgroundAttempts = 5
+)
+
+type prefetchResolver interface {
+	ResolvePrefetch(context.Context, string, string) (pluginapi.Media, error)
+}
 
 // episodeCache owns queued and prepared media for one source/series/quality.
 // One worker serializes Resolve; no source call or callback holds the mutex.
@@ -72,23 +80,28 @@ func (c *episodeCache) signal() {
 
 func (c *episodeCache) setWindow(ids []string) {
 	c.mu.Lock()
-	c.setWindowLocked(ids)
+	evicted := c.setWindowLocked(ids)
 	c.mu.Unlock()
+	if evicted {
+		c.notify()
+	}
 	c.signal()
 }
 
 // setWindowLocked excludes the playing episode and releases everything outside
 // the forward window, retaining a foreground request even while it resolves.
-func (c *episodeCache) setWindowLocked(ids []string) {
+func (c *episodeCache) setWindowLocked(ids []string) bool {
 	c.order = append([]string(nil), ids...)
 	c.wanted = make(map[string]bool, len(ids))
 	for _, id := range ids {
 		c.wanted[id] = true
 	}
+	evicted := false
 	for id, p := range c.ready {
 		if !c.needed(id) {
 			delete(c.ready, id)
 			p.close()
+			evicted = true
 		}
 	}
 	for id := range c.failures {
@@ -100,6 +113,7 @@ func (c *episodeCache) setWindowLocked(ids []string) {
 		c.interrupted = true
 		c.flightCancel()
 	}
+	return evicted
 }
 
 // selectEpisode atomically moves the window and replaces the foreground waiter.
@@ -170,6 +184,13 @@ func (c *episodeCache) run() {
 			c.mu.Unlock()
 			return
 		}
+		now := time.Now()
+		for id, p := range c.ready {
+			if p != nil && !p.preparedAt.IsZero() && now.Sub(p.preparedAt) > episodeReadyTTL {
+				delete(c.ready, id)
+				p.close()
+			}
+		}
 		req := c.liveRequest()
 		if req != nil && c.ready[req.id] != nil {
 			p := c.ready[req.id]
@@ -185,7 +206,6 @@ func (c *episodeCache) run() {
 		if foreground {
 			id = req.id
 		} else {
-			now := time.Now()
 			for _, candidate := range c.order {
 				if c.ready[candidate] != nil {
 					continue
@@ -250,8 +270,10 @@ func (c *episodeCache) run() {
 				continue
 			}
 			previous := c.failures[id]
+			attempts := previous.attempts + 1
 			delay := c.retryDelays[min(previous.attempts, len(c.retryDelays)-1)]
-			c.failures[id] = episodeRetry{attempts: previous.attempts + 1, at: time.Now().Add(delay), terminal: !retryableBackgroundPlayback(err)}
+			terminal := !retryableBackgroundPlayback(err) || attempts >= maxBackgroundAttempts
+			c.failures[id] = episodeRetry{attempts: attempts, at: time.Now().Add(delay), terminal: terminal}
 			if req != nil && req.id == id {
 				c.request = nil
 				c.mu.Unlock()
@@ -295,6 +317,7 @@ func retryableBackgroundPlayback(err error) bool {
 		pluginapi.ErrProtocol, pluginapi.ErrInvalidOptions, pluginapi.ErrNotFound,
 		pluginapi.ErrEndOfList, pluginapi.ErrAnonymousLimited, pluginapi.ErrAuthRequired,
 		pluginapi.ErrContentUnavailable, pluginapi.ErrDRMProtected,
+		plugins.ErrWorkerExited,
 	} {
 		if errors.Is(err, permanent) {
 			return false
@@ -305,8 +328,20 @@ func retryableBackgroundPlayback(err error) bool {
 
 func (c *episodeCache) resolve(ctx context.Context, id string, foreground bool) (*preparedEpisode, error) {
 	for attempt := 0; ; attempt++ {
-		media, err := c.source.Resolve(ctx, id, c.quality)
-		p := &preparedEpisode{media: media, source: c.source}
+		var (
+			media pluginapi.Media
+			err   error
+		)
+		if !foreground {
+			if pr, ok := c.source.(prefetchResolver); ok {
+				media, err = pr.ResolvePrefetch(ctx, id, c.quality)
+			} else {
+				media, err = c.source.Resolve(ctx, id, c.quality)
+			}
+		} else {
+			media, err = c.source.Resolve(ctx, id, c.quality)
+		}
+		p := &preparedEpisode{media: media, source: c.source, preparedAt: time.Now()}
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}

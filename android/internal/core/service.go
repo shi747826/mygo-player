@@ -36,10 +36,15 @@ type Service struct {
 	mu           sync.RWMutex
 	entries      map[string]entry
 	coverDir     string
-	prefetchMu   sync.Mutex
-	ready        map[string]*prefetchEntry
-	prefetching  map[string]*prefetchEntry
-	coverClient  *http.Client
+	prefetchMu     sync.Mutex
+	ready          map[string]*prefetchEntry
+	prefetching    map[string]*prefetchEntry
+	prefetchSem    chan struct{}
+	coverMu        sync.Mutex
+	coverInflight  map[string]*coverFlight
+	coverPruneMu   sync.Mutex
+	lastCoverPrune time.Time
+	coverClient    *http.Client
 	convertCover func(string) (string, error)
 	sources      []SourceInfo
 	closeOnce    sync.Once
@@ -63,7 +68,18 @@ func newWithProxy(dir string, registrations []sourceapi.Registration, proxy func
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Token: hex.EncodeToString(token[:]), ctx: ctx, cancel: cancel, entries: map[string]entry{}, coverDir: filepath.Join(dir, "cache", "covers"), ready: map[string]*prefetchEntry{}, prefetching: map[string]*prefetchEntry{}, coverClient: &http.Client{Timeout: 25 * time.Second}}
+	s := &Service{
+		Token:         hex.EncodeToString(token[:]),
+		ctx:           ctx,
+		cancel:        cancel,
+		entries:       map[string]entry{},
+		coverDir:      filepath.Join(dir, "cache", "covers"),
+		ready:         map[string]*prefetchEntry{},
+		prefetching:   map[string]*prefetchEntry{},
+		prefetchSem:   make(chan struct{}, 2),
+		coverInflight: map[string]*coverFlight{},
+		coverClient:   &http.Client{Timeout: 25 * time.Second},
+	}
 	if proxy != nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = proxy
@@ -152,17 +168,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, errors.New("应用会话已失效，请重新打开页面"))
 		return
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.ctx.Err() != nil {
 		fail(w, http.StatusServiceUnavailable, errors.New("应用已关闭"))
 		return
 	}
 	if r.URL.Path == "/api/sources" && r.Method == http.MethodGet {
-		sources := s.sources
-		if sources == nil {
-			sources = []SourceInfo{}
-		}
+		sources := s.sourcesSnapshot()
 		writeJSON(w, map[string]any{"sources": sources, "runtime": "inprocess/mobile-v1", "version": "0.1.0"})
 		return
 	}
@@ -181,7 +192,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, errors.New("缺少剧集"))
 			return
 		}
-		if _, ok := s.entries[cmd.Source]; !ok {
+		if _, ok := s.entryOf(cmd.Source); !ok {
 			fail(w, 404, errors.New("来源不可用"))
 			return
 		}
@@ -190,7 +201,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/library" && r.Method == http.MethodGet {
-		e, ok := s.entries[r.URL.Query().Get("source")]
+		e, ok := s.entryOf(r.URL.Query().Get("source"))
 		if !ok {
 			fail(w, 404, errors.New("来源不可用"))
 			return
@@ -218,7 +229,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("无效请求内容"))
 		return
 	}
-	e, ok := s.entries[cmd.Source]
+	e, ok := s.entryOf(cmd.Source)
 	if !ok {
 		fail(w, 404, errors.New("来源不可用"))
 		return
@@ -286,6 +297,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("未找到操作"))
 	}
 }
+func (s *Service) entryOf(source string) (entry, bool) {
+	s.mu.RLock()
+	e, ok := s.entries[source]
+	s.mu.RUnlock()
+	return e, ok
+}
+
+func (s *Service) sourcesSnapshot() []SourceInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.sources) == 0 {
+		return []SourceInfo{}
+	}
+	out := make([]SourceInfo, len(s.sources))
+	copy(out, s.sources)
+	return out
+}
+
 func releaseReturned(src sourceapi.Source, raw json.RawMessage) {
 	var media struct{ SessionID string }
 	if json.Unmarshal(raw, &media) != nil || media.SessionID == "" {

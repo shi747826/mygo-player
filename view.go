@@ -109,6 +109,9 @@ func (a *app) view(c *ui.Context) {
 			}
 			if !a.portrait {
 				a.windowControls(c)
+			} else {
+				// 竖屏模式隐藏顶栏，保留顶部透明拖拽区用于移动无标题栏窗口。
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(24).ZIndex(10).DragWindow()
 			}
 		})
 	})
@@ -203,7 +206,12 @@ func (a *app) catalogView(c *ui.Context) {
 			})
 		}
 		if a.message != "" {
-			ui.Text(c, a.message).Wrap().TextColor(appleInk).Padding(12).Radius(8).Background(appleParchment).Border(1, appleHairline)
+			ui.Row(c).FillWidth().Padding(12).Radius(8).Gap(12).AlignItems(ui.Center).Background(appleParchment).Border(1, appleHairline).Children(func() {
+				ui.Text(c, a.message).Wrap().Grow(1).MinWidth(0).TextColor(appleInk)
+				if !a.busy && !a.detailBusy && a.page != "收藏" && a.page != "历史" && a.message != "暂时没有找到短剧，试试其他关键词。" {
+					button(c, "重试").OnClick(func() { a.loadPage(a.page, false) })
+				}
+			})
 		}
 		if !a.busy && len(a.items) == 0 && a.message == "" {
 			ui.Column(c).Grow(1).Center().Gap(12).Children(func() {
@@ -215,8 +223,17 @@ func (a *app) catalogView(c *ui.Context) {
 			a.masonryGrid(c)
 			if a.hasMore {
 				ui.Row(c).Margin(18, 0).AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-					ui.Spinner(c)
-					ui.Text(c, "正在加载更多…").TextColor(appleMuted)
+					if a.prefetchPaused {
+						ui.Text(c, "加载更多失败").TextColor(appleMuted)
+						button(c, "重试").OnClick(func() {
+							a.prefetchPaused = false
+							a.prefetchSeeded = false
+							a.prefetch()
+						})
+					} else {
+						ui.Spinner(c)
+						ui.Text(c, "正在加载更多…").TextColor(appleMuted)
+					}
 				})
 			}
 		})
@@ -532,14 +549,7 @@ func (a *app) playerView(c *ui.Context) {
 			if a.danmakuNote != "" {
 				ui.Text(c, a.danmakuNote).FontSize(11).TextColor(appleMuted)
 			}
-			button(c, "返回剧库").OnClick(func() {
-				a.showPlayer = false
-				if a.player != nil {
-					a.player.Pause()
-					a.saveProgress()
-				}
-				a.setPortrait(false)
-			})
+			button(c, "返回剧库").OnClick(a.leavePlayer)
 		})
 		a.videoSurface(c)
 	})
@@ -553,7 +563,12 @@ func (a *app) videoSurface(c *ui.Context) {
 			ui.WebView(c, a.player.Page().WebView()).Fill().Label("短剧画面")
 		}
 		if a.preparing || a.playMessage != "" {
-			ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Padding(30).Gap(14).Background(ui.Hex("#131317")).Children(func() {
+			bg := ui.Hex("#131317")
+			if a.preparing && a.player != nil {
+				// 复用 WebView 切集时保留半透明遮罩，避免遮挡上一集末帧造成闪黑屏。
+				bg = bg.Alpha(.42)
+			}
+			ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Padding(30).Gap(14).Background(bg).Children(func() {
 				ui.Text(c, a.playMessage).Wrap().MaxWidth(480).TextColor(ui.Hex("#f5f5f7"))
 				if a.preparing {
 					button(c, "取消加载").OnClick(func() { a.stopPlayer(); a.playID++; a.playMessage = "" })
@@ -601,7 +616,11 @@ func (a *app) fullscreenVideoView(c *ui.Context) {
 				ui.WebView(c, a.player.Page().WebView()).Fill().Label("短剧画面")
 			}
 			if a.preparing || a.playMessage != "" {
-				ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Padding(30).Gap(14).Background(ui.Hex("#131317")).Children(func() {
+				bg := ui.Hex("#131317")
+				if a.preparing && a.player != nil {
+					bg = bg.Alpha(.42)
+				}
+				ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Padding(30).Gap(14).Background(bg).Children(func() {
 					ui.Text(c, a.playMessage).Wrap().MaxWidth(480).TextColor(ui.Hex("#f5f5f7"))
 					if a.preparing {
 						button(c, "取消加载").OnClick(func() { a.stopPlayer(); a.playID++; a.playMessage = "" })
@@ -673,7 +692,7 @@ func (a *app) footer(c *ui.Context) {
 				}
 			})
 		}
-		shellIconButton(c, "arrow.up.left.and.arrow.down.right", "打开正在播放").Disabled(a.showPlayer).OnClick(func() { a.showPlayer = true })
+		shellIconButton(c, "arrow.up.left.and.arrow.down.right", "打开正在播放").Disabled(a.showPlayer).OnClick(a.openPlayerView)
 		shellIconButton(c, "xmark", "停止播放").OnClick(func() { a.stopPlayer(); a.playID++; a.playMessage = "" })
 	})
 }

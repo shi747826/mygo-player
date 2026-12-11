@@ -6,9 +6,38 @@ import (
 	"mygo-player/internal/webplayer"
 )
 
+type controlConfigDigest struct {
+	title, currentEpisode, quality                                     string
+	episode, episodeCount, qualityCount                                int
+	firstEpisodeID, lastEpisodeID                                      string
+	autoplay, portrait, pinned, fullscreen, windowFullscreen           bool
+	canPrevious, canNext, danmakuAvailable, danmakuEnabled             bool
+	danmakuPosition, danmakuSize, danmakuSpeed                         string
+	danmakuOpacity                                                     int
+}
+
 // Keep app-owned choices in the video document; transport operations stay
 // inside that document so mouse activity and auto-hide share one coordinate space.
 func (a *app) configurePlayerControls(p *webplayer.Player) {
+	firstID, lastID := "", ""
+	if n := len(a.playingEpisodes); n > 0 {
+		firstID = a.playingEpisodes[0].ID
+		lastID = a.playingEpisodes[n-1].ID
+	}
+	danmakuAvail := a.sourceHas("danmaku")
+	digest := controlConfigDigest{
+		title: a.playingSeries.Title, currentEpisode: a.playingEpisode.ID, quality: a.quality,
+		episode: a.playingEpisode.Number, episodeCount: len(a.playingEpisodes), qualityCount: len(a.qualities),
+		firstEpisodeID: firstID, lastEpisodeID: lastID,
+		autoplay: a.autoplay, portrait: a.portrait, pinned: a.pinned, fullscreen: a.fullscreenVideo, windowFullscreen: a.windowFullscreen,
+		canPrevious: a.canJump(-1), canNext: a.canJump(1), danmakuAvailable: danmakuAvail, danmakuEnabled: danmakuAvail && a.danmakuVisible,
+		danmakuPosition: a.danmakuPosition, danmakuSize: a.danmakuSize, danmakuSpeed: a.danmakuSpeed, danmakuOpacity: a.danmakuOpacity,
+	}
+	if a.lastControlPlayer == p && a.lastControlDigest == digest {
+		return
+	}
+	a.lastControlPlayer = p
+	a.lastControlDigest = digest
 	p.ConfigureControls(a.playerControlConfig(), a.playerControlHandler(p))
 }
 

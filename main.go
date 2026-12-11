@@ -98,6 +98,9 @@ func main() {
 			opts.Vibrancy = mygo.VibrancyGlass
 		}
 		app.win = mygo.NewWindow(opts)
+		if app.pinned {
+			app.win.SetAlwaysOnTop(true)
+		}
 		app.win.SetWindowButtonsTheme(mygo.ThemeLight)
 		app.win.OnClose(func(_ *mygo.CloseEvent) { app.shutdown() })
 		app.win.OnClosed(func() { mygo.App.Quit() })

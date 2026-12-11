@@ -9,13 +9,48 @@ import (
 
 // sourceAPI snapshots the current plugin. In-flight requests retain this client
 // when the user changes sources; generation checks reject stale UI updates.
+// If the active plugin process exited unexpectedly, it restarts on demand.
 func (a *app) sourceAPI() plugins.Source {
 	a.pluginHostMu.RLock()
-	defer a.pluginHostMu.RUnlock()
-	if p := a.pluginClients[a.source]; p != nil {
+	sourceID := a.source
+	p := a.pluginClients[sourceID]
+	pm := a.pluginManager
+	closed := a.closed
+	ctx := a.ctx
+	a.pluginHostMu.RUnlock()
+	if p != nil && p.Alive() {
+		return p
+	}
+	if sourceID != "" && pm != nil && !closed && ctx != nil && ctx.Err() == nil && pm.Enabled(sourceID) {
+		a.pluginHostMu.Lock()
+		if cur := a.pluginClients[sourceID]; cur != nil && cur.Alive() {
+			a.pluginHostMu.Unlock()
+			return cur
+		}
+		a.pluginHostMu.Unlock()
+		if restarted, err := pm.Open(ctx, sourceID); err == nil && restarted != nil {
+			a.pluginHostMu.Lock()
+			if a.source == sourceID {
+				a.pluginClients[sourceID] = restarted
+			}
+			a.pluginHostMu.Unlock()
+			return restarted
+		}
+	}
+	if p != nil {
 		return p
 	}
 	return unavailableSource{}
+}
+
+func (a *app) hasPluginClient(id string) bool {
+	if id == "" {
+		return false
+	}
+	a.pluginHostMu.RLock()
+	p := a.pluginClients[id]
+	a.pluginHostMu.RUnlock()
+	return p != nil
 }
 
 func (a *app) sourcePage(ctx context.Context, source plugins.Source, page, query, channel, sort, cursor string, size int) (catalog.Page, error) {

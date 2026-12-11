@@ -86,7 +86,43 @@ func serveCoverBytes(w http.ResponseWriter, r *http.Request, body []byte, kind s
 	}
 }
 
+type coverFlight struct {
+	done chan struct{}
+	body []byte
+	kind string
+	err  error
+}
+
 func (s *Service) fetchCover(raw, name string) ([]byte, string, error) {
+	s.coverMu.Lock()
+	if s.coverInflight == nil {
+		s.coverInflight = map[string]*coverFlight{}
+	}
+	if fl, ok := s.coverInflight[name]; ok {
+		s.coverMu.Unlock()
+		<-fl.done
+		return fl.body, fl.kind, fl.err
+	}
+	fl := &coverFlight{done: make(chan struct{})}
+	s.coverInflight[name] = fl
+	s.coverMu.Unlock()
+
+	body, kind, err := s.fetchCoverOnce(raw, name)
+	fl.body, fl.kind, fl.err = body, kind, err
+	close(fl.done)
+
+	s.coverMu.Lock()
+	delete(s.coverInflight, name)
+	s.coverMu.Unlock()
+	return body, kind, err
+}
+
+func (s *Service) fetchCoverOnce(raw, name string) ([]byte, string, error) {
+	if existing, err := os.ReadFile(name); err == nil {
+		if kind := sniffImage(existing); kind != "" {
+			return existing, kind, nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, coverFetchTime)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -124,15 +160,30 @@ func (s *Service) fetchCover(raw, name string) ([]byte, string, error) {
 	if err := os.MkdirAll(s.coverDir, 0o700); err != nil {
 		return nil, "", err
 	}
-	tmp := name + ".tmp"
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(s.coverDir, ".cover-*")
+	if err != nil {
+		return nil, "", err
+	}
+	tmp := tmpFile.Name()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return nil, "", err
+	}
+	if _, err := tmpFile.Write(body); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return nil, "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return nil, "", err
 	}
 	if err := os.Rename(tmp, name); err != nil {
 		_ = os.Remove(tmp)
 		return nil, "", err
 	}
-	s.pruneCovers()
+	s.maybePruneCovers()
 	return body, kind, nil
 }
 
@@ -146,11 +197,23 @@ func (s *Service) convertImage(name string, body []byte) ([]byte, error) {
 	if err := os.MkdirAll(s.coverDir, 0o700); err != nil {
 		return nil, err
 	}
-	src := name + ".src"
-	if err := os.WriteFile(src, body, 0o600); err != nil {
+	srcFile, err := os.CreateTemp(s.coverDir, ".src-*")
+	if err != nil {
 		return nil, err
 	}
+	src := srcFile.Name()
 	defer os.Remove(src)
+	if err := srcFile.Chmod(0o600); err != nil {
+		_ = srcFile.Close()
+		return nil, err
+	}
+	if _, err := srcFile.Write(body); err != nil {
+		_ = srcFile.Close()
+		return nil, err
+	}
+	if err := srcFile.Close(); err != nil {
+		return nil, err
+	}
 	out, err := convert(src)
 	if err != nil {
 		return nil, err
@@ -166,7 +229,20 @@ func (s *Service) convertImage(name string, body []byte) ([]byte, error) {
 	return jpeg, nil
 }
 
+func (s *Service) maybePruneCovers() {
+	s.coverPruneMu.Lock()
+	if time.Since(s.lastCoverPrune) < 15*time.Second {
+		s.coverPruneMu.Unlock()
+		return
+	}
+	s.lastCoverPrune = time.Now()
+	s.coverPruneMu.Unlock()
+	go s.pruneCovers()
+}
+
 func (s *Service) pruneCovers() {
+	s.coverPruneMu.Lock()
+	defer s.coverPruneMu.Unlock()
 	entries, err := os.ReadDir(s.coverDir)
 	if err != nil || len(entries) <= maxCoverFiles {
 		return
@@ -177,7 +253,7 @@ func (s *Service) pruneCovers() {
 	}
 	items := make([]item, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		info, err := e.Info()
@@ -185,6 +261,9 @@ func (s *Service) pruneCovers() {
 			continue
 		}
 		items = append(items, item{filepath.Join(s.coverDir, e.Name()), info.ModTime()})
+	}
+	if len(items) <= maxCoverFiles {
+		return
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].when.Before(items[j].when) })
 	for i := 0; i < len(items)-maxCoverFiles; i++ {

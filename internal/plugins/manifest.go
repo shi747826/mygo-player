@@ -363,11 +363,21 @@ func (m *Manager) Open(ctx context.Context, id string) (*Client, error) {
 }
 func (m *Manager) Close() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	clients := make([]*Client, 0, len(m.clients))
 	for id, c := range m.clients {
-		c.Close()
+		clients = append(clients, c)
 		delete(m.clients, id)
 	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range clients {
+		wg.Add(1)
+		go func(c *Client) {
+			defer wg.Done()
+			_ = c.Close()
+		}(c)
+	}
+	wg.Wait()
 	return nil
 }
 

@@ -3,7 +3,7 @@ module mygo-player/android
 go 1.27.3
 
 require (
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v0.11.1
 	mygo-player v0.0.0
 )
 

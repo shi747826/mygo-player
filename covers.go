@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -9,12 +10,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// cover keeps a small in-memory cache. Metadata and playback never wait for art.
+const (
+	coverFailureCooldown       = 30 * time.Second
+	coverCacheMaxBytes   int64 = 160 << 20
+	coverDecodeMaxSide         = 640
+)
+
+// cover keeps a bounded in-memory cache. Metadata and playback never wait for art.
 func (a *app) cover(raw string) *ui.Bitmap {
 	if raw == "" || a.closed {
 		return nil
@@ -22,6 +30,12 @@ func (a *app) cover(raw string) *ui.Bitmap {
 	if b, ok := a.covers[raw]; ok {
 		a.touchCover(raw)
 		return b
+	}
+	if until, ok := a.coverFailed[raw]; ok {
+		if time.Now().Before(until) {
+			return nil
+		}
+		delete(a.coverFailed, raw)
 	}
 	if a.coverPending[raw] || len(a.coverPending) >= 160 || a.win == nil {
 		return nil
@@ -55,18 +69,47 @@ func (a *app) cover(raw string) *ui.Bitmap {
 		if dec, err := decodeCoverBytes(data); err == nil {
 			data = dec
 		}
+		var b *ui.Bitmap
+		var approxBytes int64
+		if len(data) > 0 {
+			if decoded, err := ui.DecodeBitmapScaled(data, coverDecodeMaxSide); err == nil && decoded != nil {
+				b = decoded
+			} else if decoded, err := ui.DecodeBitmap(data); err == nil {
+				b = decoded
+			}
+			if b != nil {
+				w, h := b.Size()
+				if w > 0 && h > 0 {
+					approxBytes = int64(w) * int64(h) * 4
+				} else {
+					approxBytes = int64(len(data)) * 4
+				}
+			}
+		}
 		a.win.Update(func() {
 			if a.closed {
 				return
 			}
 			delete(a.coverPending, raw)
-			a.trimCovers()
-			var b *ui.Bitmap
-			if len(data) > 0 {
-				b, _ = ui.DecodeBitmap(data)
+			if b == nil {
+				if a.coverFailed == nil {
+					a.coverFailed = map[string]time.Time{}
+				}
+				a.coverFailed[raw] = time.Now().Add(coverFailureCooldown)
+				return
+			}
+			delete(a.coverFailed, raw)
+			if a.coverBytes == nil {
+				a.coverBytes = map[string]int64{}
+			}
+			if prev, ok := a.coverBytes[raw]; ok {
+				a.coverTotalBytes -= prev
 			}
 			a.covers[raw] = b
+			a.coverBytes[raw] = approxBytes
+			a.coverTotalBytes += approxBytes
 			a.touchCover(raw)
+			a.trimCovers()
 		})
 	}()
 	return nil
@@ -115,7 +158,9 @@ func convertCoverWithSips(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	// No user input reaches sips; the fixed -s format png plus temp paths only.
-	cmd := exec.Command(sips, "-s", "format", "png", in, "--out", out)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sips, "-s", "format", "png", in, "--out", out)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
@@ -177,10 +222,11 @@ const coverCacheLimit = 600
 // 以前是整表清空，会让大量卡片同时退回占位图再重新加载，看起来像整页刷新；
 // 现在只腾出需要的空间，并且正在看的卡片因为刚被访问过不会被选中。
 func (a *app) trimCovers() {
-	if len(a.covers) < coverCacheLimit {
+	if len(a.covers) < coverCacheLimit && a.coverTotalBytes <= coverCacheMaxBytes {
 		return
 	}
-	target := coverCacheLimit - coverCacheLimit/4
+	targetCount := coverCacheLimit - coverCacheLimit/4
+	targetBytes := coverCacheMaxBytes - coverCacheMaxBytes/4
 	type entry struct {
 		raw  string
 		used int64
@@ -189,16 +235,22 @@ func (a *app) trimCovers() {
 	for raw := range a.covers {
 		entries = append(entries, entry{raw, a.coverUsed[raw]})
 	}
-	// 按使用时间从旧到新，删到目标数量为止。
-	for i := 1; i < len(entries); i++ {
-		for j := i; j > 0 && entries[j].used < entries[j-1].used; j-- {
-			entries[j], entries[j-1] = entries[j-1], entries[j]
+	slices.SortFunc(entries, func(x, y entry) int {
+		return cmp.Compare(x.used, y.used)
+	})
+	for _, e := range entries {
+		if len(a.covers) <= targetCount && a.coverTotalBytes <= targetBytes {
+			break
+		}
+		delete(a.covers, e.raw)
+		delete(a.coverUsed, e.raw)
+		if b, ok := a.coverBytes[e.raw]; ok {
+			a.coverTotalBytes -= b
+			delete(a.coverBytes, e.raw)
 		}
 	}
-	drop := len(entries) - target
-	for i := 0; i < drop; i++ {
-		delete(a.covers, entries[i].raw)
-		delete(a.coverUsed, entries[i].raw)
+	if a.coverTotalBytes < 0 {
+		a.coverTotalBytes = 0
 	}
 }
 

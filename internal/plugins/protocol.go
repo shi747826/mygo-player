@@ -37,7 +37,7 @@ type Client struct {
 	pending   map[uint64]chan response
 	failure   error
 	done      chan struct{}
-	writes    chan request
+	writes    chan []byte
 	waited    chan struct{}
 	closeOnce sync.Once
 }
@@ -113,19 +113,18 @@ func startCommand(cmd *exec.Cmd) (*Client, error) {
 		return nil, err
 	}
 	_ = outWrite.Close()
-	c := &Client{cmd: cmd, stdin: in, pending: map[uint64]chan response{}, done: make(chan struct{}), writes: make(chan request, 128), waited: make(chan struct{})}
+	c := &Client{cmd: cmd, stdin: in, pending: map[uint64]chan response{}, done: make(chan struct{}), writes: make(chan []byte, 128), waited: make(chan struct{})}
 	go func() {
 		c.read(out)
 		_ = out.Close()
 	}()
 	go func() {
-		enc := json.NewEncoder(in)
 		for {
 			select {
 			case <-c.done:
 				return
-			case r := <-c.writes:
-				if err := enc.Encode(r); err != nil {
+			case raw := <-c.writes:
+				if _, err := in.Write(raw); err != nil {
 					c.fail(fmt.Errorf("%w: write: %v", ErrWorkerExited, err))
 					return
 				}
@@ -199,8 +198,9 @@ func (c *Client) call(ctx context.Context, method string, p any, out any) error 
 	if len(raw) >= MaxMessageSize {
 		return fmt.Errorf("%w: request too large", ErrProtocol)
 	}
+	raw = append(raw, '\n')
 	select {
-	case c.writes <- req:
+	case c.writes <- raw:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
@@ -217,15 +217,29 @@ func (c *Client) call(ctx context.Context, method string, p any, out any) error 
 	case <-ctx.Done():
 		// Cancellation must survive a full outgoing queue, while the caller
 		// still returns immediately. Closing the client releases this sender.
-		go func() {
-			select {
-			case c.writes <- request{Version: ProtocolVersion, Cancel: id}:
-			case <-c.done:
-			}
-		}()
+		if cancelRaw, err := json.Marshal(request{Version: ProtocolVersion, Cancel: id}); err == nil {
+			cancelRaw = append(cancelRaw, '\n')
+			go func() {
+				select {
+				case c.writes <- cancelRaw:
+				case <-c.done:
+				}
+			}()
+		}
 		return ctx.Err()
 	case <-c.done:
 		return c.failed()
+	}
+}
+func (c *Client) Alive() bool {
+	if c == nil {
+		return false
+	}
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
 	}
 }
 func (c *Client) failed() error { c.mu.Lock(); defer c.mu.Unlock(); return c.failure }

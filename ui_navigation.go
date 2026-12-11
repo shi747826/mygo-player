@@ -45,7 +45,7 @@ func (a *app) navigate(page, query string) {
 }
 func (a *app) showRoute(r pageRoute) {
 	if r.Source != "" && r.Source != a.source {
-		if a.pluginManager == nil || !a.pluginManager.Enabled(r.Source) || a.pluginClients[r.Source] == nil {
+		if a.pluginManager == nil || !a.pluginManager.Enabled(r.Source) || !a.hasPluginClient(r.Source) {
 			r = pageRoute{Source: a.source, Page: "推荐"}
 		} else {
 			a.switchPlugin(r.Source)
@@ -71,8 +71,7 @@ func (a *app) goBack() {
 		return
 	}
 	if a.showPlayer {
-		a.showPlayer = false
-		a.setPortrait(false)
+		a.leavePlayer()
 		return
 	}
 	if a.selected.ID != "" {
@@ -130,7 +129,7 @@ func (a *app) shellShortcuts(c *ui.Context) {
 		a.loadPage(a.page, false)
 	})
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.sidebarCollapsed = false; a.searchBox.Focus(c) })
-	if !c.Focused(a.searchBox) {
+	if !c.Focused(a.searchBox) && a.page != "插件" {
 		c.OnShortcut(0, ui.KeySpace, func() {
 			if a.player != nil {
 				if a.player.Playing() {
@@ -151,9 +150,28 @@ func (a *app) shellShortcuts(c *ui.Context) {
 }
 
 func (a *app) chooseSource(id string) {
-	if a.pluginManager == nil || id == a.source || !a.pluginManager.Enabled(id) || a.pluginClients[id] == nil {
+	if a.pluginManager == nil || id == a.source || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
 		return
 	}
 	a.rememberRoute(pageRoute{Source: id, Page: "推荐"})
 	a.switchPlugin(id)
+}
+
+func (a *app) leavePlayer() {
+	a.showPlayer = false
+	if a.player != nil {
+		a.player.Pause()
+		a.saveProgress()
+	}
+	a.clearPreloads()
+	a.setPortrait(false)
+}
+
+func (a *app) openPlayerView() {
+	if a.player == nil {
+		return
+	}
+	a.showPlayer = true
+	a.playerFocusPending = true
+	a.preloadNext()
 }

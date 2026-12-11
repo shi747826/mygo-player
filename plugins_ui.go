@@ -258,7 +258,7 @@ func (a *app) changePlugins(work func() error, message string) {
 }
 
 func (a *app) switchPlugin(id string) {
-	if a.pluginBusy || a.pluginManager == nil || !a.pluginManager.Enabled(id) || a.pluginClients[id] == nil {
+	if a.pluginBusy || a.pluginManager == nil || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
 		return
 	}
 	if err := a.ensureSourceStore(id); err != nil {

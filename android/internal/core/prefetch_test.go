@@ -73,7 +73,7 @@ func TestPrefetchReleasesUnusedSessions(t *testing.T) {
 	}}
 	svc := newService(t, registration("sample", src))
 	svc.prefetchMu.Lock()
-	svc.ready[prefetchKey("sample", "ep3")] = &prefetchEntry{source: "sample", done: closedCh(), raw: json.RawMessage(`{"SessionID":"session-unused"}`), at: time.Now().Add(-2 * prefetchTTL), sessionID: "session-unused"}
+	svc.ready[prefetchKey("sample", "ep3", "")] = &prefetchEntry{source: "sample", done: closedCh(), raw: json.RawMessage(`{"SessionID":"session-unused"}`), at: time.Now().Add(-2 * prefetchTTL), sessionID: "session-unused"}
 	svc.prefetchMu.Unlock()
 	svc.prunePrefetch()
 	svc.prefetchMu.Lock()
@@ -83,6 +83,46 @@ func TestPrefetchReleasesUnusedSessions(t *testing.T) {
 		t.Fatalf("expired entry kept: %d", remaining)
 	}
 	_ = released
+}
+
+func TestPrefetchConsumedInFlightNotPruned(t *testing.T) {
+	started := make(chan struct{})
+	releaseGate := make(chan struct{})
+	var releasedCount int
+	src := &fakeSource{call: func(_ context.Context, method string, _ json.RawMessage) (json.RawMessage, error) {
+		if method == "Release" {
+			releasedCount++
+			return json.RawMessage(`null`), nil
+		}
+		close(started)
+		<-releaseGate
+		return json.RawMessage(`{"URL":"http://127.0.0.1/media","SessionID":"session-live"}`), nil
+	}}
+	svc := newService(t, registration("sample", src))
+	svc.prefetch("sample", "ep9", "1080p")
+	<-started
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		got := request(svc, "POST", "/api/call", map[string]any{"source": "sample", "method": "Resolve", "params": map[string]string{"id": "ep9", "quality": "1080p"}})
+		if got.Code != 200 {
+			t.Errorf("resolve status = %d", got.Code)
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(releaseGate)
+	<-done
+
+	svc.prefetchMu.Lock()
+	remaining := len(svc.ready)
+	svc.prefetchMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("consumed in-flight entry leaked into ready map: %d", remaining)
+	}
+	if releasedCount != 0 {
+		t.Fatalf("consumed session was released: %d", releasedCount)
+	}
 }
 
 func closedCh() chan struct{} {

@@ -189,3 +189,18 @@ func TestFlushPrefsWritesImmediately(t *testing.T) {
 		t.Fatalf("flush did not persist: %+v", got)
 	}
 }
+
+// savePrefs 排队后尚未到 600ms 去抖时间就退出，flushPrefs 必须立刻写盘。
+func TestFlushPrefsAfterSavePrefsWritesImmediately(t *testing.T) {
+	dir := t.TempDir()
+	a := testApp(t)
+	a.dataDir = dir
+	a.volume = .33
+	a.pinned = true
+	a.savePrefs()
+	a.flushPrefs()
+	got := loadPreferences(dir)
+	if got.Volume != .33 || !got.Pinned {
+		t.Fatalf("flush after savePrefs lost changes: %+v", got)
+	}
+}
