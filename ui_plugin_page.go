@@ -114,9 +114,19 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 							if selected {
 								statusColor = appleBlue
 							}
-							ui.Text(c, fmt.Sprintf("v%s · %s", m.Version, status)).FontSize(12).TextColor(statusColor).MaxLines(1)
+							statusLine := fmt.Sprintf("v%s · %s", m.Version, status)
+							if pending, hasUpdate := a.pluginReleases.available[m.ID]; hasUpdate {
+								statusLine += " · 可更新至 v" + pending.Version
+								statusColor = appleBlue
+							}
+							ui.Text(c, statusLine).FontSize(12).TextColor(statusColor).MaxLines(1)
 						})
 						ui.Row(c).Gap(8).Shrink(0).AlignItems(ui.Center).Children(func() {
+							if pending, hasUpdate := a.pluginReleases.available[m.ID]; hasUpdate {
+								primaryButton(c.Key("quick-update-plugin-"+m.ID), "更新 v"+pending.Version).Disabled(a.pluginBusy).OnClick(func() {
+									a.updatePlugin(m.ID, "")
+								})
+							}
 							if enabled {
 								label := "使用"
 								if selected {
@@ -127,12 +137,17 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 							} else {
 								primaryButton(c.Key("enable-plugin-"+m.ID), "开启").Disabled(a.pluginBusy).OnClick(func() { a.setPluginEnabled(m.ID, true) })
 							}
-							button(c.Key("update-plugin-"+m.ID), "更新…").Disabled(a.pluginBusy).OnClick(func() {
+							verBtnLabel := "更新…"
+							if a.pluginUpdateID == m.ID {
+								verBtnLabel = "收起"
+							}
+							button(c.Key("update-plugin-"+m.ID), verBtnLabel).Disabled(a.pluginBusy).OnClick(func() {
 								a.pluginUpdateLink = ""
 								if a.pluginUpdateID == m.ID {
 									a.pluginUpdateID = ""
 								} else {
 									a.pluginUpdateID = m.ID
+									a.loadPluginReleases(m.ID)
 								}
 							})
 							if !a.pluginManager.IsBundled(m.ID) {
@@ -141,7 +156,7 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 						})
 					})
 					if a.pluginUpdateID == m.ID {
-						a.pluginUpdateOptions(c, m.ID)
+						a.pluginUpdateOptions(c, m.ID, m.Version)
 					}
 				})
 			}
@@ -153,26 +168,78 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 	})
 }
 
-func (a *app) pluginUpdateOptions(c *ui.Context, id string) {
+func (a *app) pluginUpdateOptions(c *ui.Context, id, currentVersion string) {
 	source := a.pluginManager.UpdateSource(id)
-	ui.Row(c.Key("plugin-update-options-"+id)).FillWidth().Padding(0, 16, 12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-		if source == "" {
-			ui.TextInput(c.Key("plugin-update-link-"+id), &a.pluginUpdateLink).Grow(1).MinWidth(0).
-				Placeholder("粘贴 GitHub 仓库或 Release 链接").Label("插件更新链接").Disabled(a.pluginBusy)
-		} else {
-			ui.Text(c, "使用已保存的 GitHub 来源").Grow(1).MinWidth(0).FontSize(12).TextColor(appleMuted).Wrap()
-		}
-		button(c.Key("check-plugin-update-"+id), "检查并更新").
-			Disabled(a.pluginBusy || (source == "" && strings.TrimSpace(a.pluginUpdateLink) == "")).OnClick(func() {
-			input := ""
+	ui.Column(c.Key("plugin-update-options-"+id)).FillWidth().Padding(0, 16, 12, 16).Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if source == "" {
-				input = strings.TrimSpace(a.pluginUpdateLink)
+				ui.TextInput(c.Key("plugin-update-link-"+id), &a.pluginUpdateLink).Grow(1).MinWidth(0).
+					Placeholder("粘贴 GitHub 仓库或 Release 链接").Label("插件更新链接").Disabled(a.pluginBusy)
+			} else {
+				ui.Text(c, "已自动关联 GitHub 仓库，可直接检查或切换历史版本").Grow(1).MinWidth(0).FontSize(12).TextColor(appleMuted).Wrap()
 			}
-			a.updatePlugin(id, input)
+			button(c.Key("check-plugin-update-"+id), "检查并更新").
+				Disabled(a.pluginBusy || (source == "" && strings.TrimSpace(a.pluginUpdateLink) == "")).OnClick(func() {
+				input := ""
+				if source == "" {
+					input = strings.TrimSpace(a.pluginUpdateLink)
+				}
+				a.updatePlugin(id, input)
+			})
+			button(c.Key("pick-plugin-update-"+id), "选择新版 ZIP…").Disabled(a.pluginBusy).OnClick(func() {
+				a.choosePluginPackageFor(id, false)
+			})
 		})
-		button(c.Key("pick-plugin-update-"+id), "选择新版 ZIP…").Disabled(a.pluginBusy).OnClick(func() {
-			a.choosePluginPackageFor(id, false)
-		})
+		if source != "" {
+			if a.pluginReleases.historyBusy[id] {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0).Children(func() {
+					ui.Spinner(c)
+					ui.Text(c, "正在读取插件历史版本…").FontSize(12).TextColor(appleMuted)
+				})
+			} else if msg := a.pluginReleases.historyErr[id]; msg != "" {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, msg).Grow(1).MinWidth(0).FontSize(12).TextColor(appleMuted).Wrap()
+					button(c.Key("retry-plugin-history-"+id), "重试").OnClick(func() { a.loadPluginReleases(id) })
+				})
+			} else if rels := a.pluginReleases.history[id]; len(rels) > 0 {
+				box := ui.Column(c.Key("plugin-rel-list-"+id)).FillWidth().Radius(10).
+					Background(appleCanvas).Border(1, appleHairline).Dividers(1, appleHairline)
+				box.Children(func() {
+					for _, item := range rels {
+						rel := item
+						isCurrent := rel.Version == currentVersion
+						ui.Row(c.Key("plugin-rel-"+id+"-"+rel.Tag)).FillWidth().Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+							label := "v" + rel.Version
+							if rel.IsLatest {
+								label += " · 最新"
+							}
+							if isCurrent {
+								label += " · 当前"
+							}
+							if rel.PublishedAt != "" {
+								label += " · " + rel.PublishedAt
+							}
+							color := appleInk
+							if isCurrent {
+								color = appleBlue
+							}
+							ui.Text(c, label).Grow(1).MinWidth(0).FontSize(12).TextColor(color).SingleLine()
+							if isCurrent {
+								ui.Text(c, "已安装").FontSize(11.5).TextColor(appleMuted)
+							} else {
+								actionText := "切换此版本"
+								if rel.IsLatest {
+									actionText = "安装最新版"
+								}
+								button(c.Key("switch-plugin-"+id+"-"+rel.Tag), actionText).Disabled(a.pluginBusy).OnClick(func() {
+									a.installPluginVersion(id, rel.Tag)
+								})
+							}
+						})
+					}
+				})
+			}
+		}
 	})
 }
 

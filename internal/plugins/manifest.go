@@ -43,6 +43,7 @@ type Manifest struct {
 	Navigation     []Navigation `json:"navigation"`
 	Filters        []Filter     `json:"filters"`
 	DefaultEnabled bool         `json:"defaultEnabled,omitempty"`
+	Repository     string       `json:"repository,omitempty"`
 }
 
 func (m Manifest) Has(capability string) bool {
@@ -120,6 +121,11 @@ func (m Manifest) Validate() error {
 				return errors.New("invalid plugin filter option")
 			}
 			values[o.Value] = true
+		}
+	}
+	if strings.TrimSpace(m.Repository) != "" {
+		if _, err := parseGitHubLink(m.Repository); err != nil {
+			return errors.New("invalid plugin repository URL")
 		}
 	}
 	return nil

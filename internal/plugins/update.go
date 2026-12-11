@@ -42,19 +42,19 @@ func (m *Manager) updateSourceLocked(id string) string {
 	if m.paths[id] == "" || m.bundled[id] {
 		return ""
 	}
-	path, err := safeExecutable(m.paths[id], pluginUpdateSourceFile)
-	if err != nil {
-		return ""
+	if path, err := safeExecutable(m.paths[id], pluginUpdateSourceFile); err == nil {
+		if data, err := readLimited(path, 4096); err == nil {
+			if link, err := parseGitHubLink(string(data)); err == nil {
+				return link.updateSource()
+			}
+		}
 	}
-	data, err := readLimited(path, 4096)
-	if err != nil {
-		return ""
+	if repo := strings.TrimSpace(m.manifests[id].Repository); repo != "" {
+		if link, err := parseGitHubLink(repo); err == nil {
+			return link.updateSource()
+		}
 	}
-	link, err := parseGitHubLink(string(data))
-	if err != nil {
-		return ""
-	}
-	return link.updateSource()
+	return ""
 }
 
 // UpdateFrom uses an existing local package, an explicitly supplied GitHub URL,
@@ -64,10 +64,35 @@ func (m *Manager) UpdateFrom(ctx context.Context, id, input string) (Manifest, e
 }
 
 func (m *Manager) UpdateFromWithProgress(ctx context.Context, id, input string, progress func(string)) (Manifest, error) {
-	return newGitHubInstaller().update(ctx, m, id, input, progress)
+	return newGitHubInstaller().updateWithOptions(ctx, m, id, input, false, progress)
+}
+
+// InstallVersionWithProgress installs a specific GitHub release tag for an
+// already-installed plugin, allowing rollbacks to historical versions.
+func (m *Manager) InstallVersionWithProgress(ctx context.Context, id, tag string, progress func(string)) (Manifest, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return Manifest{}, errors.New("plugin: release tag is required")
+	}
+	m.mu.Lock()
+	source := m.updateSourceLocked(id)
+	m.mu.Unlock()
+	if source == "" {
+		return Manifest{}, errors.New("plugin: no GitHub source configured for this plugin")
+	}
+	link, err := parseGitHubLink(source)
+	if err != nil {
+		return Manifest{}, err
+	}
+	tagURL := "https://github.com/" + link.owner + "/" + link.repo + "/releases/tag/" + tag
+	return newGitHubInstaller().updateWithOptions(ctx, m, id, tagURL, true, progress)
 }
 
 func (g githubInstaller) update(ctx context.Context, m *Manager, id, input string, progress func(string)) (Manifest, error) {
+	return g.updateWithOptions(ctx, m, id, input, false, progress)
+}
+
+func (g githubInstaller) updateWithOptions(ctx context.Context, m *Manager, id, input string, allowDowngrade bool, progress func(string)) (Manifest, error) {
 	m.mu.Lock()
 	_, installed := m.manifests[id]
 	source := m.updateSourceLocked(id)
@@ -83,7 +108,7 @@ func (g githubInstaller) update(ctx context.Context, m *Manager, id, input strin
 		}
 		input = source
 	} else if !strings.Contains(input, "://") && !strings.HasPrefix(input, "github.com/") {
-		return m.updatePackage(ctx, id, input, "", "")
+		return m.updatePackage(ctx, id, input, "", "", allowDowngrade)
 	}
 	link, err := parseGitHubLink(input)
 	if err != nil {
@@ -94,11 +119,11 @@ func (g githubInstaller) update(ctx context.Context, m *Manager, id, input strin
 		expectedSource = source
 	}
 	return g.withPackage(ctx, link, useSavedSource, progress, func(ctx context.Context, path string) (Manifest, error) {
-		return m.updatePackage(ctx, id, path, link.updateSource(), expectedSource)
+		return m.updatePackage(ctx, id, path, link.updateSource(), expectedSource, allowDowngrade)
 	})
 }
 
-func (m *Manager) updatePackage(ctx context.Context, id, path, source, expectedSource string) (Manifest, error) {
+func (m *Manager) updatePackage(ctx context.Context, id, path, source, expectedSource string, allowDowngrade bool) (Manifest, error) {
 	return m.stagePackage(ctx, path, func(stage string, next Manifest) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -126,7 +151,7 @@ func (m *Manager) updatePackage(ctx context.Context, id, path, source, expectedS
 		if err := writeUpdateSource(stage, source); err != nil {
 			return err
 		}
-		if cmp <= 0 {
+		if !allowDowngrade && cmp <= 0 {
 			// A legacy installation can learn its source from a matching release
 			// without replacing the package with the same version.
 			if cmp == 0 && currentSource == "" && source != "" && !m.bundled[id] {
@@ -134,6 +159,9 @@ func (m *Manager) updatePackage(ctx context.Context, id, path, source, expectedS
 					return err
 				}
 			}
+			return fmt.Errorf("%w (installed %s, package %s)", ErrNoPluginUpdate, current.Version, next.Version)
+		}
+		if allowDowngrade && cmp == 0 {
 			return fmt.Errorf("%w (installed %s, package %s)", ErrNoPluginUpdate, current.Version, next.Version)
 		}
 		return m.replacePackageLocked(ctx, stage, next)

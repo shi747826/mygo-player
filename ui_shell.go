@@ -148,7 +148,11 @@ func (a *app) musicSidebar(c *ui.Context) {
 			}
 		})
 		ui.Box(c).FillWidth().Height(.5).Margin(6, 8).Background(appleHairline)
-		a.sidebarItem(c, "插件", "插件与来源")
+		pluginLabel := "插件与来源"
+		if a.hasAnyPendingUpdate() {
+			pluginLabel = "插件与来源 · 有更新"
+		}
+		a.sidebarItem(c, "插件", pluginLabel)
 		if a.sourceHas("account") {
 			label := "账号"
 			if a.accountLoggedIn {

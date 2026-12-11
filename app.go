@@ -131,6 +131,7 @@ type app struct {
 	dataDir                                   string
 	diagnosticState                           string
 	playerUpdate                              playerUpdateState
+	pluginReleases                            pluginReleasesState
 	closed                                    bool
 	showPlayer                                bool
 	covers                                    map[string]*ui.Bitmap

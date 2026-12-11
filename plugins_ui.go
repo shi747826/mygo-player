@@ -57,14 +57,18 @@ func (a *app) installPlugin(path string) {
 	if path == "" {
 		return
 	}
-	a.installOrUpdatePlugin("", path)
+	a.installOrUpdatePlugin("", path, "")
 }
 
 func (a *app) updatePlugin(id, input string) {
-	a.installOrUpdatePlugin(id, input)
+	a.installOrUpdatePlugin(id, input, "")
 }
 
-func (a *app) installOrUpdatePlugin(id, input string) {
+func (a *app) installPluginVersion(id, tag string) {
+	a.installOrUpdatePlugin(id, "", tag)
+}
+
+func (a *app) installOrUpdatePlugin(id, input, tag string) {
 	if a.pluginManager == nil || a.closed || a.pluginBusy || a.playerUpdate.busy {
 		return
 	}
@@ -74,7 +78,11 @@ func (a *app) installOrUpdatePlugin(id, input string) {
 	a.pluginUpdating = updating
 	message := "插件已安装，开启后即可使用"
 	if updating {
-		message = "插件已更新"
+		if tag != "" {
+			message = "插件已切换至 " + tag
+		} else {
+			message = "插件已更新"
+		}
 	}
 	a.changePlugins(func() error {
 		defer cancel()
@@ -97,7 +105,17 @@ func (a *app) installOrUpdatePlugin(id, input string) {
 			}
 		}
 		if updating {
-			_, err := a.pluginManager.UpdateFromWithProgress(ctx, id, input, progress)
+			var err error
+			if tag != "" {
+				_, err = a.pluginManager.InstallVersionWithProgress(ctx, id, tag, progress)
+			} else {
+				_, err = a.pluginManager.UpdateFromWithProgress(ctx, id, input, progress)
+			}
+			if err == nil && a.win != nil {
+				a.win.Update(func() {
+					delete(a.pluginReleases.available, id)
+				})
+			}
 			return err
 		}
 		_, err := a.pluginManager.InstallFromWithProgress(ctx, input, progress)
