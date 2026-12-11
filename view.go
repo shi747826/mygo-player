@@ -523,11 +523,11 @@ func (a *app) playerView(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, a.playingSeries.Title).FontWeight(600).MaxLines(1).Grow(1)
 			ui.Text(c, fmt.Sprintf("第 %d 集", a.playingEpisode.Number)).TextColor(appleMuted)
+			if progress := a.episodeCacheProgress(); progress != "" {
+				ui.Text(c, progress).FontSize(11).TextColor(appleMuted).SingleLine()
+			}
 			if a.playingSeries.ID != "" && a.selected.ID == "" {
 				button(c, "选集").OnClick(func() { a.selectSeries(a.playingSeries, false) })
-			}
-			if a.preloadNote != "" {
-				ui.Text(c, a.preloadNote).FontSize(11).TextColor(appleMuted)
 			}
 			if a.danmakuNote != "" {
 				ui.Text(c, a.danmakuNote).FontSize(11).TextColor(appleMuted)

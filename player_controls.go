@@ -59,8 +59,10 @@ func (a *app) playerControlHandler(p *webplayer.Player) func(webplayer.ControlAc
 			a.savePrefs()
 			if a.autoplay {
 				a.preloadNext()
-			} else {
-				a.clearPreloads()
+			} else if a.episodeCache != nil {
+				// Stop background work while preserving any selected episode
+				// that is still preparing in the foreground.
+				a.episodeCache.setWindow(nil)
 			}
 		case "portrait":
 			if !a.fullscreenVideo && !a.windowFullscreen {

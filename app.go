@@ -87,10 +87,8 @@ type app struct {
 	resumeStarted                             time.Time
 	endedHandled                              bool
 	lastSave                                  time.Time
-	preloadCancel                             context.CancelFunc
-	preloaded                                 map[string]*preparedEpisode
-	preloadedSeries                           string
-	preloadNote                               string
+	episodeCache                              *episodeCache
+	episodeCacheKey                           string
 	accountProfile                            accountProfile
 	reservations                              []accountShelfItem
 	reservationsLoaded                        bool
@@ -168,7 +166,7 @@ func (p *preparedEpisode) close() {
 }
 func newApp(c *catalog.Client, _ any) *app {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &app{client: c, ctx: ctx, cancel: cancel, page: "推荐", quality: "自动", autoplay: true, volume: 0.8, rate: 1, covers: map[string]*ui.Bitmap{}, coverUsed: map[string]int64{}, coverPending: map[string]bool{}, coverSlots: make(chan struct{}, 4), preloaded: map[string]*preparedEpisode{}, sourceStores: map[string]*catalog.Client{}, danmakuVisible: true, danmakuPosition: "full", danmakuSize: "medium", danmakuSpeed: "medium", danmakuOpacity: 80}
+	a := &app{client: c, ctx: ctx, cancel: cancel, page: "推荐", quality: "自动", autoplay: true, volume: 0.8, rate: 1, covers: map[string]*ui.Bitmap{}, coverUsed: map[string]int64{}, coverPending: map[string]bool{}, coverSlots: make(chan struct{}, 4), sourceStores: map[string]*catalog.Client{}, danmakuVisible: true, danmakuPosition: "full", danmakuSize: "medium", danmakuSpeed: "medium", danmakuOpacity: 80}
 	a.prefsSaved = a.currentPreferences()
 	a.refreshLibrary()
 	return a
@@ -634,7 +632,7 @@ func (a *app) startEpisodeWithMode(s catalog.Series, eps []catalog.Episode, idx 
 	// A new episode in the same series reuses the mounted WebView so fullscreen
 	// survives and the previous frame stays visible until the next one decodes.
 	switching := a.player != nil && a.playingSeries.ID == s.ID
-	if switching {
+	if switching || (a.playingSeries.ID != "" && a.playingSeries.ID == s.ID) {
 		a.beginEpisodeSwitch()
 	} else {
 		a.stopPlayer()
@@ -646,7 +644,6 @@ func (a *app) startEpisodeWithMode(s catalog.Series, eps []catalog.Episode, idx 
 	a.showPlayer = true
 	a.canResetDevice = false
 	a.autoResetTried = false
-	a.preloadNote = ""
 	a.playID++
 	id := a.playID
 	a.playingSeries = s
@@ -656,52 +653,39 @@ func (a *app) startEpisodeWithMode(s catalog.Series, eps []catalog.Episode, idx 
 	a.observedPlaying = false
 	ep := eps[idx]
 
-	if pos == 0 {
-		if prep, ok := a.preloaded[ep.ID]; ok {
-			delete(a.preloaded, ep.ID)
-			a.adoptMedia(id, prep, pos, playWhenReady)
-			return
-		}
-	}
-	// The selected episode owns the UI immediately, even while its URL resolves.
+	// Foreground and background use the same worker, including an in-flight
+	// preload selected before its Resolve completes.
 	a.preparing = true
 	a.playMessage = "正在准备视频…"
-	quality := a.quality
-	if quality == "自动" {
-		quality = ""
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 4*time.Minute)
+	cache := a.ensureEpisodeCache()
+	ctx, cancel := context.WithCancel(a.ctx)
 	a.playCancel = cancel
-	source := a.sourceAPI()
-	go func() {
-		defer cancel()
-		media, err := source.Resolve(ctx, ep.ID, quality)
-		if err != nil && ctx.Err() == nil && retryablePlayback(err) {
-			// Preparing the next episode can fail transiently (the source may
-			// still be finishing its previous media); one transparent retry
-			// avoids interrupting automatic playback.
-			select {
-			case <-time.After(900 * time.Millisecond):
-			case <-ctx.Done():
+	ahead := 0
+	if a.autoplay {
+		ahead = episodeCacheAhead
+	}
+	win := a.win
+	cache.selectEpisode(ctx, ep.ID, a.episodeWindow(ahead), func(prep *preparedEpisode, err error) {
+		if win == nil {
+			if prep != nil {
+				prep.close()
 			}
-			if ctx.Err() == nil {
-				media, err = source.Resolve(ctx, ep.ID, quality)
-			}
-		}
-		if err != nil {
-			(&preparedEpisode{media: media, source: source}).close()
-			a.playError(id, err)
 			return
 		}
-		prep := &preparedEpisode{media: media, source: source}
-		a.win.Update(func() {
-			if a.closed || id != a.playID {
-				prep.close()
+		win.Update(func() {
+			if a.closed || id != a.playID || ctx.Err() != nil {
+				if prep != nil {
+					prep.close()
+				}
+				return
+			}
+			if err != nil {
+				a.playError(id, err)
 				return
 			}
 			a.adoptMedia(id, prep, pos, playWhenReady)
 		})
-	}()
+	})
 }
 
 // beginEpisodeSwitch pauses the mounted player and forgets per-episode state
@@ -714,10 +698,6 @@ func (a *app) beginEpisodeSwitch() {
 	a.saveProgress()
 	if a.player != nil {
 		a.player.BeginSourceSwitch()
-	}
-	if a.preloadCancel != nil {
-		a.preloadCancel()
-		a.preloadCancel = nil
 	}
 	if a.danmakuCancel != nil {
 		a.danmakuCancel()
@@ -827,78 +807,102 @@ func contains(xs []string, s string) bool {
 	return false
 }
 
-// preloadNext prepares one episode through the same source-neutral resolver.
+// preloadNext maintains a bounded window independently of playback generations.
 func (a *app) preloadNext() {
 	if a.closed || a.player == nil || !a.autoplay {
 		return
 	}
-	var next catalog.Episode
-	for i, e := range a.playingEpisodes {
-		if e.ID == a.playingEpisode.ID && i+1 < len(a.playingEpisodes) {
-			next = a.playingEpisodes[i+1]
-			break
-		}
+	a.ensureEpisodeCache()
+	a.updateEpisodeWindow()
+}
+
+// resolveQuality treats an auto-selected label as automatic; only an explicit
+// user choice pins a quality, so a cache never churns when auto picks highest.
+func (a *app) resolveQuality() string {
+	if a.qualityChosen && a.quality != "自动" {
+		return a.quality
 	}
-	if next.ID == "" {
-		return
-	}
-	if _, ok := a.preloaded[next.ID]; ok {
-		return
-	}
-	if a.preloadedSeries != a.playingSeries.ID {
+	return ""
+}
+
+func (a *app) ensureEpisodeCache() *episodeCache {
+	quality := a.resolveQuality()
+	key := a.source + "\x00" + a.playingSeries.ID + "\x00" + quality
+	if a.episodeCache == nil || key != a.episodeCacheKey {
 		a.clearPreloads()
-		a.preloadedSeries = a.playingSeries.ID
-	}
-	if a.preloadCancel != nil {
-		a.preloadCancel()
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 4*time.Minute)
-	a.preloadCancel = cancel
-	source, id, quality := a.sourceAPI(), a.playID, a.quality
-	if quality == "自动" {
-		quality = ""
-	}
-	go func() {
-		defer cancel()
-		media, err := source.Resolve(ctx, next.ID, quality)
-		if err != nil {
-			if ctx.Err() == nil {
-				a.win.Update(func() {
-					if !a.closed && id == a.playID {
-						a.preloadNote = friendly(err)
+		cache := newEpisodeCache(a.ctx, a.sourceAPI(), quality)
+		win := a.win
+		cache.mu.Lock()
+		cache.onChange = func() {
+			if win != nil {
+				win.Update(func() {
+					if !a.closed && a.episodeCache == cache {
+						win.Invalidate()
 					}
 				})
 			}
-			return
 		}
-		prep := &preparedEpisode{source: source, media: media}
-		a.win.Update(func() {
-			if a.closed || id != a.playID {
-				prep.close()
-				return
-			}
-			if old := a.preloaded[next.ID]; old != nil {
-				old.close()
-			}
-			a.preloaded[next.ID] = prep
-		})
-	}()
+		cache.mu.Unlock()
+		a.episodeCache = cache
+		a.episodeCacheKey = key
+	}
+	return a.episodeCache
 }
-func (a *app) playError(id int, e error) {
 
-	a.win.Update(func() {
-		if a.closed || id != a.playID {
-			return
+// episodeWindow is only the forward buffer. The selected episode is protected
+// separately by its foreground request, so it is never background-resolved
+// twice after adoption.
+func (a *app) episodeWindow(ahead int) []string {
+	ids := make([]string, 0, ahead)
+	for i, ep := range a.playingEpisodes {
+		if ep.ID == a.playingEpisode.ID {
+			end := min(len(a.playingEpisodes), i+1+ahead)
+			for _, next := range a.playingEpisodes[i+1 : end] {
+				ids = append(ids, next.ID)
+			}
+			break
 		}
-		a.preparing = false
-		a.awaitingMedia = false
-		a.playMessage = friendly(e)
-		// 只有匿名设备被限制时，换一台设备才有意义。
-		a.canResetDevice = errors.Is(e, pluginapi.ErrAnonymousLimited) && a.sourceHas("resetDevice")
-		if a.smoke {
-			a.failSmoke("playback preparation failed: " + friendly(e) + " [" + e.Error() + "]")
+	}
+	return ids
+}
+
+func (a *app) updateEpisodeWindow() {
+	if a.episodeCache == nil {
+		return
+	}
+	a.episodeCache.setWindow(a.episodeWindow(episodeCacheAhead))
+}
+
+func (a *app) episodeCacheProgress() string {
+	if a.episodeCache == nil || !a.autoplay {
+		return ""
+	}
+	ready, total, flight := a.episodeCache.status()
+	if total == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("缓存 %d/%d 集", ready, total)
+	for _, ep := range a.playingEpisodes {
+		if ep.ID == flight {
+			return fmt.Sprintf("%s · 准备第 %d 集", text, ep.Number)
 		}
-	})
+	}
+	return text
+}
+
+// playError runs on the UI thread, like adoptMedia.
+func (a *app) playError(id int, e error) {
+	if a.closed || id != a.playID {
+		return
+	}
+	a.preparing = false
+	a.awaitingMedia = false
+	a.playMessage = friendly(e)
+	// 只有匿名设备被限制时，换一台设备才有意义。
+	a.canResetDevice = errors.Is(e, pluginapi.ErrAnonymousLimited) && a.sourceHas("resetDevice")
+	if a.smoke {
+		a.failSmoke("playback preparation failed: " + friendly(e) + " [" + e.Error() + "]")
+	}
 }
 func (a *app) openLocal(path string) {
 	a.showPlayer = true
@@ -1071,6 +1075,7 @@ func seekAcknowledged(pos, target float64) bool {
 	return validPosition(pos) && validPosition(target) && math.Abs(pos-target) <= 2
 }
 func (a *app) stopPlayer() {
+	a.clearPreloads()
 	a.playID++
 	a.playerFocusPending = false
 	a.switchingEpisode = false
@@ -1097,15 +1102,11 @@ func (a *app) stopPlayer() {
 // clearPreloads drops any buffered next-episode session; used when leaving
 // the player or the app so nothing keeps preparing files in the background.
 func (a *app) clearPreloads() {
-	if a.preloadCancel != nil {
-		a.preloadCancel()
-		a.preloadCancel = nil
+	if a.episodeCache != nil {
+		a.episodeCache.close()
+		a.episodeCache = nil
+		a.episodeCacheKey = ""
 	}
-	for _, v := range a.preloaded {
-		v.close()
-	}
-	a.preloaded = map[string]*preparedEpisode{}
-	a.preloadedSeries = ""
 }
 
 // enterFullscreen expands only the video to fill the screen: it renders the

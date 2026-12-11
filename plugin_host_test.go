@@ -88,9 +88,15 @@ func TestPluginPageHasNoCatalogRequest(t *testing.T) {
 }
 
 func TestClearHLSPreloadsWithoutPreparedSession(t *testing.T) {
-	a := &app{preloaded: map[string]*preparedEpisode{"s:1": {media: pluginapi.Media{URL: "http://127.0.0.1/example"}}}}
+	c := newEpisodeCache(context.Background(), &releaseRecorder{}, "")
+	c.mu.Lock()
+	c.ready["s:1"] = &preparedEpisode{media: pluginapi.Media{URL: "http://127.0.0.1/example"}}
+	c.mu.Unlock()
+	a := &app{episodeCache: c, episodeCacheKey: "test-series"}
 	a.clearPreloads()
-	if len(a.preloaded) != 0 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a.episodeCache != nil || a.episodeCacheKey != "" || len(c.ready) != 0 || !c.closed {
 		t.Fatal("preloads retained")
 	}
 }
