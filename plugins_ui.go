@@ -11,11 +11,7 @@ import (
 )
 
 func (a *app) setPluginEnabled(id string, enabled bool) {
-	message := "插件已关闭"
-	if enabled {
-		message = "插件已开启"
-	}
-	a.changePlugins(func() error { return a.pluginManager.SetEnabled(id, enabled) }, message)
+	a.changePlugins(func() error { return a.pluginManager.SetEnabled(id, enabled) }, "")
 }
 
 func (a *app) choosePluginPackage(directory bool) {
@@ -153,7 +149,7 @@ func (a *app) uninstallPlugin(id string) {
 	a.changePlugins(func() error { return a.pluginManager.Uninstall(id) }, "插件已卸载，本地观看记录已保留")
 }
 func (a *app) reloadPlugins() {
-	a.changePlugins(func() error { return a.pluginManager.Reload() }, "插件列表已刷新")
+	a.changePlugins(func() error { return a.pluginManager.Reload() }, "")
 }
 
 // Stop users of a process before replacing packages. Package IO and handshakes
@@ -163,7 +159,11 @@ func (a *app) changePlugins(work func() error, message string) {
 		return
 	}
 	a.pluginBusy = true
-	a.pluginMessage = "正在更新插件…"
+	if message != "" {
+		a.pluginMessage = "正在更新插件…"
+	} else {
+		a.pluginMessage = ""
+	}
 	previous := a.source
 	if a.sourceSearch == nil {
 		a.sourceSearch = map[string]string{}
