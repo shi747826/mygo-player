@@ -22,18 +22,11 @@ type playerUpdateState struct {
 	installed     bool
 	dismissed     bool
 	message       string
-	showHistory   bool
-	historyBusy   bool
-	historyErr    string
-	releases      []plugins.ReleaseInfo
 }
 
 type pluginReleasesState struct {
-	available   map[string]plugins.ReleaseInfo
-	dismissed   bool
-	history     map[string][]plugins.ReleaseInfo
-	historyBusy map[string]bool
-	historyErr  map[string]string
+	available map[string]plugins.ReleaseInfo
+	dismissed bool
 }
 
 func (a *app) hasAnyPendingUpdate() bool {
@@ -55,13 +48,13 @@ func (a *app) globalUpdateBanner(c *ui.Context) {
 			text := ""
 			switch {
 			case pState.installed:
-				text = "播放器新版本已准备就绪，重启后生效。"
+				text = "播放器新版本已下载完成，重启后生效。"
 			case pState.busy && pState.message != "":
 				text = pState.message
 			case pState.available != nil:
-				text = "发现播放器新版本 v" + pState.available.Version + "，点击即可直接更新。"
+				text = "发现新版本 v" + pState.available.Version + "，点击即可直接下载更新。"
 			case pState.latestRelease != nil:
-				text = "发现播放器新版本 v" + pState.latestRelease.Version + "。"
+				text = "发现新版本 v" + pState.latestRelease.Version + "，点击即可下载。"
 			}
 			ui.Text(c, text).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(appleInk).SingleLine()
 			switch {
@@ -71,10 +64,10 @@ func (a *app) globalUpdateBanner(c *ui.Context) {
 					mygo.App.Relaunch()
 				})
 			case pState.available != nil:
-				primaryButton(c.Key("banner-install-player"), "立即下载更新").Disabled(pState.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
+				primaryButton(c.Key("banner-install-player"), "立即更新").Disabled(pState.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
 			case pState.latestRelease != nil:
 				rel := *pState.latestRelease
-				primaryButton(c.Key("banner-download-player"), "前往下载").OnClick(func() {
+				primaryButton(c.Key("banner-download-player"), "立即下载").OnClick(func() {
 					target := rel.DownloadURL
 					if target == "" {
 						target = rel.PageURL
@@ -82,13 +75,6 @@ func (a *app) globalUpdateBanner(c *ui.Context) {
 					_ = mygo.Shell.OpenExternal(target)
 				})
 			}
-			button(c.Key("banner-player-history"), "历史版本").OnClick(func() {
-				a.playerUpdate.showHistory = true
-				a.loadPlayerReleases()
-				if a.page != "插件" {
-					a.navigate("插件", "")
-				}
-			})
 			button(c.Key("banner-dismiss-player"), "稍后").OnClick(func() { pState.dismissed = true })
 		})
 		return
@@ -120,11 +106,6 @@ func (a *app) globalUpdateBanner(c *ui.Context) {
 			primaryButton(c.Key("banner-update-plugin"), "更新 "+firstName+" v"+firstVer).Disabled(a.pluginBusy || pState.busy).OnClick(func() {
 				a.updatePlugin(firstID, "")
 			})
-			button(c.Key("banner-open-plugins"), "查看版本").OnClick(func() {
-				if a.page != "插件" {
-					a.navigate("插件", "")
-				}
-			})
 			button(c.Key("banner-dismiss-plugin"), "稍后").OnClick(func() { a.pluginReleases.dismissed = true })
 		})
 	}
@@ -143,114 +124,22 @@ func (a *app) playerUpdateControls(c *ui.Context) {
 			})
 		case state.available != nil:
 			primaryButton(c, "下载并安装 "+state.available.Version).Disabled(state.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
+		case state.latestRelease != nil:
+			rel := *state.latestRelease
+			primaryButton(c, "下载 v"+rel.Version).OnClick(func() {
+				target := rel.DownloadURL
+				if target == "" {
+					target = rel.PageURL
+				}
+				_ = mygo.Shell.OpenExternal(target)
+			})
 		default:
 			button(c, "检查更新").Disabled(state.busy || a.pluginBusy).OnClick(a.checkPlayerUpdate)
 		}
-		historyLabel := "历史版本"
-		if state.showHistory {
-			historyLabel = "收起版本"
-		}
-		button(c.Key("toggle-player-history"), historyLabel).OnClick(func() {
-			state.showHistory = !state.showHistory
-			if state.showHistory && len(state.releases) == 0 && !state.historyBusy {
-				a.loadPlayerReleases()
-			}
-		})
 	})
 	if state.message != "" {
 		ui.Text(c, state.message).FontSize(12).TextColor(appleMuted).Wrap()
 	}
-	if state.showHistory {
-		a.playerReleasesList(c)
-	}
-}
-
-func (a *app) playerReleasesList(c *ui.Context) {
-	state := &a.playerUpdate
-	card := ui.Column(c.Key("player-release-history")).FillWidth().Margin(4, 0, 8, 0).Radius(14).
-		Background(appleSurface).Border(1, appleHairline).Dividers(1, appleHairline)
-	glassCard(card)
-	card.Children(func() {
-		if state.historyBusy {
-			ui.Row(c).Padding(12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c)
-				ui.Text(c, "正在读取 GitHub 历史版本…").FontSize(12).TextColor(appleMuted)
-			})
-			return
-		}
-		if state.historyErr != "" {
-			ui.Row(c).Padding(12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, state.historyErr).Grow(1).MinWidth(0).FontSize(12).TextColor(appleMuted).Wrap()
-				button(c.Key("retry-player-history"), "重试").OnClick(a.loadPlayerReleases)
-			})
-			return
-		}
-		if len(state.releases) == 0 {
-			ui.Text(c, "暂无可显示的历史版本").Padding(12, 16).FontSize(12).TextColor(appleMuted)
-			return
-		}
-		currentVer := strings.TrimPrefix(strings.TrimSpace(mygo.App.Version()), "v")
-		for _, item := range state.releases {
-			rel := item
-			isCurrent := rel.Version == currentVer
-			ui.Row(c.Key("player-rel-"+rel.Tag)).FillWidth().Padding(10, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-				label := "v" + rel.Version
-				if rel.IsLatest {
-					label += " · 最新"
-				}
-				if isCurrent {
-					label += " · 当前"
-				}
-				if rel.PublishedAt != "" {
-					label += " · " + rel.PublishedAt
-				}
-				color := appleInk
-				if isCurrent {
-					color = appleBlue
-				}
-				ui.Text(c, label).Grow(1).MinWidth(0).FontSize(12.5).TextColor(color).SingleLine()
-				switch {
-				case isCurrent:
-					ui.Text(c, "已安装").FontSize(12).TextColor(appleMuted)
-				case rel.IsLatest && state.available != nil && state.available.Version == rel.Version:
-					primaryButton(c.Key("install-rel-"+rel.Tag), "应用内更新").Disabled(state.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
-				default:
-					button(c.Key("download-rel-"+rel.Tag), "下载此版本").OnClick(func() {
-						target := rel.DownloadURL
-						if target == "" {
-							target = rel.PageURL
-						}
-						_ = mygo.Shell.OpenExternal(target)
-					})
-				}
-			})
-		}
-	})
-}
-
-func (a *app) loadPlayerReleases() {
-	state := &a.playerUpdate
-	if a.win == nil || a.closed || state.historyBusy {
-		return
-	}
-	state.historyBusy = true
-	state.historyErr = ""
-	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
-		defer cancel()
-		releases, err := plugins.ListPlayerReleases(ctx, playerGitHubRepo, 12)
-		a.win.Update(func() {
-			if a.closed {
-				return
-			}
-			state.historyBusy = false
-			if err != nil {
-				state.historyErr = "读取历史版本失败 · " + err.Error()
-				return
-			}
-			state.releases = releases
-		})
-	}()
 }
 
 func (a *app) checkPlayerUpdate() {
@@ -270,7 +159,7 @@ func (a *app) checkPlayerUpdate() {
 			state.busy, state.available = false, update
 			switch {
 			case errors.Is(err, mygo.ErrUpdatesDisabled):
-				state.message = "当前版本或安装位置不支持应用内更新。可展开「历史版本」直接下载正式版安装包。"
+				state.message = "当前版本或安装位置不支持应用内更新。请从 GitHub Releases 安装正式版，并确认安装位置可写。"
 			case err != nil && (strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403")):
 				state.message = "读取 GitHub 发布信息失败。私有仓库需要先安装并登录 GitHub CLI，或设置 GH_TOKEN。"
 			case err != nil:
@@ -279,7 +168,7 @@ func (a *app) checkPlayerUpdate() {
 				state.message = "已是最新版本。"
 			default:
 				state.dismissed = false
-				state.message = "有新版本可安装。"
+				state.message = "发现新版本 v" + update.Version + "，点击即可直接下载更新。"
 			}
 		})
 	}()
@@ -302,14 +191,13 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 				}
 				a.playerUpdate.available = update
 				a.playerUpdate.dismissed = false
-				a.playerUpdate.message = "发现新版本 " + update.Version + "，可在这里更新。"
+				a.playerUpdate.message = "发现新版本 v" + update.Version + "，点击即可直接下载更新。"
 			})
 			return
 		}
 	}
-	// Fallback: check GitHub releases directly so users are still notified of
-	// newer releases even when in-app updater is unavailable.
-	releases, err := plugins.ListPlayerReleases(ctx, playerGitHubRepo, 5)
+	// Fallback when in-app updater is unavailable: check GitHub releases directly.
+	releases, err := plugins.ListPlayerReleases(ctx, playerGitHubRepo, 3)
 	if err != nil || len(releases) == 0 {
 		return
 	}
@@ -324,9 +212,8 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 		}
 		rel := latest
 		a.playerUpdate.latestRelease = &rel
-		a.playerUpdate.releases = releases
 		a.playerUpdate.dismissed = false
-		a.playerUpdate.message = "发现新版本 v" + latest.Version + "，可点击下载安装。"
+		a.playerUpdate.message = "发现新版本 v" + latest.Version + "，点击即可下载。"
 	})
 }
 
@@ -368,47 +255,6 @@ func (a *app) checkPluginUpdatesOnLaunch() {
 		}()
 	}
 	wg.Wait()
-}
-
-func (a *app) loadPluginReleases(id string) {
-	if a.win == nil || a.closed || a.pluginManager == nil {
-		return
-	}
-	if a.pluginManager.UpdateSource(id) == "" {
-		return
-	}
-	if a.pluginReleases.historyBusy == nil {
-		a.pluginReleases.historyBusy = map[string]bool{}
-	}
-	if a.pluginReleases.historyBusy[id] {
-		return
-	}
-	a.pluginReleases.historyBusy[id] = true
-	if a.pluginReleases.historyErr != nil {
-		delete(a.pluginReleases.historyErr, id)
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
-		defer cancel()
-		releases, err := a.pluginManager.ListPluginReleases(ctx, id, 12)
-		a.win.Update(func() {
-			if a.closed {
-				return
-			}
-			a.pluginReleases.historyBusy[id] = false
-			if err != nil {
-				if a.pluginReleases.historyErr == nil {
-					a.pluginReleases.historyErr = map[string]string{}
-				}
-				a.pluginReleases.historyErr[id] = "读取插件历史版本失败 · " + err.Error()
-				return
-			}
-			if a.pluginReleases.history == nil {
-				a.pluginReleases.history = map[string][]plugins.ReleaseInfo{}
-			}
-			a.pluginReleases.history[id] = releases
-		})
-	}()
 }
 
 func isNewerSemver(candidate, current string) bool {
