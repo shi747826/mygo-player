@@ -94,9 +94,6 @@ func (a *app) view(c *ui.Context) {
 			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
 				if !a.portrait {
 					a.header(c)
-					if !a.showPlayer {
-						a.globalUpdateBanner(c)
-					}
 				}
 				if a.showPlayer && (a.player != nil || a.preparing || a.playMessage != "") {
 					a.playerView(c)
@@ -117,6 +114,7 @@ func (a *app) view(c *ui.Context) {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(24).ZIndex(10).DragWindow()
 			}
 		})
+		a.playerUpdateModals(c)
 	})
 }
 func navIcon(name string) string {

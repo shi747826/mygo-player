@@ -148,9 +148,9 @@ func (a *app) musicSidebar(c *ui.Context) {
 			}
 		})
 		ui.Box(c).FillWidth().Height(.5).Margin(6, 8).Background(appleHairline)
-		pluginLabel := "插件与来源"
-		if a.hasAnyPendingUpdate() {
-			pluginLabel = "插件与来源 · 有更新"
+		pluginLabel := "插件"
+		if a.hasPluginUpdate() {
+			pluginLabel = "插件 · 有更新"
 		}
 		a.sidebarItem(c, "插件", pluginLabel)
 		if a.sourceHas("account") {
@@ -181,6 +181,8 @@ func (a *app) windowControls(c *ui.Context) {
 			label = "展开侧栏"
 		}
 		shellIconButton(c.Key("sidebar-toggle"), "sidebar.left", label).Size(28, 28).OnClick(func() { a.sidebarCollapsed = !a.sidebarCollapsed })
+		ui.Spacer(c)
+		a.topRightUpdateControl(c)
 	})
 }
 
@@ -191,7 +193,7 @@ func (a *app) musicHeader(c *ui.Context) {
 	ui.Column(c).FillWidth().Padding(top, 28, 16, 28).Children(func() {
 		title := a.page
 		if a.page == "插件" {
-			title = "插件与来源"
+			title = "插件"
 		}
 		if a.page == "搜索" && a.searchedQuery != "" {
 			title = "搜索结果"

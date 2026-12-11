@@ -35,6 +35,7 @@ type app struct {
 	pluginUpdateID, pluginUpdateLink          string
 	pluginUpdating                            bool
 	pluginBusy                                bool
+	showPluginInstall                         bool
 	pluginInstallCancel                       context.CancelFunc
 	accShelfCancel                            context.CancelFunc
 	hgSortSel                                 int

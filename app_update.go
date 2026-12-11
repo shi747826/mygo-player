@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -16,166 +15,204 @@ import (
 const playerGitHubRepo = "https://github.com/shi747826/mygo-player"
 
 type playerUpdateState struct {
-	available     *mygo.Update
-	latestRelease *plugins.ReleaseInfo
-	busy          bool
-	installed     bool
-	dismissed     bool
-	message       string
+	available         *mygo.Update
+	latestRelease     *plugins.ReleaseInfo
+	busy              bool
+	progress          int
+	installed         bool
+	showConfirmDialog bool
+	showRestartDialog bool
+	notesBusy         bool
+	notes             string
+	errMessage        string
 }
 
 type pluginReleasesState struct {
 	available map[string]plugins.ReleaseInfo
-	dismissed bool
 }
 
-func (a *app) hasAnyPendingUpdate() bool {
-	if a.playerUpdate.available != nil || a.playerUpdate.latestRelease != nil || a.playerUpdate.installed {
-		return true
-	}
+func (a *app) hasPlayerUpdate() bool {
+	return a.playerUpdate.available != nil || a.playerUpdate.latestRelease != nil || a.playerUpdate.busy || a.playerUpdate.installed
+}
+
+func (a *app) hasPluginUpdate() bool {
 	return len(a.pluginReleases.available) > 0
 }
 
-// globalUpdateBanner shows a compact dismissible update bar at the top of the
-// main view whenever a newer player or plugin release is detected on launch.
-func (a *app) globalUpdateBanner(c *ui.Context) {
-	pState := &a.playerUpdate
-	if (pState.installed || pState.available != nil || pState.latestRelease != nil) && !pState.dismissed {
-		bar := ui.Row(c.Key("global-player-update-banner")).FillWidth().Margin(0, 28, 10, 28).Padding(10, 14).Gap(10).
-			AlignItems(ui.Center).Radius(12).Background(appleBlue.Alpha(.10)).Border(1, appleBlue.Alpha(.28))
-		bar.Children(func() {
-			symbol(c, "arrow.down.circle.fill", 18, appleBlue)
-			text := ""
-			switch {
-			case pState.installed:
-				text = "播放器新版本已下载完成，重启后生效。"
-			case pState.busy && pState.message != "":
-				text = pState.message
-			case pState.available != nil:
-				text = "发现新版本 v" + pState.available.Version + "，点击即可直接下载更新。"
-			case pState.latestRelease != nil:
-				text = "发现新版本 v" + pState.latestRelease.Version + "，点击即可下载。"
-			}
-			ui.Text(c, text).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(appleInk).SingleLine()
-			switch {
-			case pState.installed:
-				primaryButton(c.Key("banner-relaunch"), "立即重启").Disabled(a.pluginBusy).OnClick(func() {
-					a.shutdown()
-					mygo.App.Relaunch()
-				})
-			case pState.available != nil:
-				primaryButton(c.Key("banner-install-player"), "立即更新").Disabled(pState.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
-			case pState.latestRelease != nil:
-				rel := *pState.latestRelease
-				primaryButton(c.Key("banner-download-player"), "立即下载").OnClick(func() {
-					target := rel.DownloadURL
-					if target == "" {
-						target = rel.PageURL
-					}
-					_ = mygo.Shell.OpenExternal(target)
-				})
-			}
-			button(c.Key("banner-dismiss-player"), "稍后").OnClick(func() { pState.dismissed = true })
-		})
+func (a *app) pendingPlayerVersion() string {
+	if a.playerUpdate.available != nil {
+		return strings.TrimPrefix(strings.TrimSpace(a.playerUpdate.available.Version), "v")
+	}
+	if a.playerUpdate.latestRelease != nil {
+		return strings.TrimPrefix(strings.TrimSpace(a.playerUpdate.latestRelease.Version), "v")
+	}
+	return ""
+}
+
+// topRightUpdateControl renders the compact update button or progress pill in
+// the top-right corner of the app window whenever a newer player version exists.
+func (a *app) topRightUpdateControl(c *ui.Context) {
+	state := &a.playerUpdate
+	if !a.hasPlayerUpdate() {
 		return
 	}
-
-	if len(a.pluginReleases.available) > 0 && !a.pluginReleases.dismissed && a.pluginManager != nil {
-		var firstID, firstName, firstVer string
-		var names []string
-		for _, m := range a.pluginManager.Manifests() {
-			if rel, ok := a.pluginReleases.available[m.ID]; ok {
-				if firstID == "" {
-					firstID, firstName, firstVer = m.ID, m.Name, rel.Version
-				}
-				names = append(names, fmt.Sprintf("%s v%s", m.Name, rel.Version))
-			}
+	switch {
+	case state.installed:
+		btn := primaryButton(c.Key("top-right-relaunch"), "重启更新").Height(26).Padding(0, 12).Radius(13).FontSize(12)
+		btn.OnClick(func() { state.showRestartDialog = true })
+	case state.busy:
+		pct := min(100, max(0, state.progress))
+		const barWidth float32 = 88
+		fillWidth := barWidth * float32(pct) / 100
+		if fillWidth < 6 && pct > 0 {
+			fillWidth = 6
 		}
-		if firstID == "" {
-			return
-		}
-		bar := ui.Row(c.Key("global-plugin-update-banner")).FillWidth().Margin(0, 28, 10, 28).Padding(10, 14).Gap(10).
-			AlignItems(ui.Center).Radius(12).Background(appleBlue.Alpha(.08)).Border(1, appleBlue.Alpha(.24))
-		bar.Children(func() {
-			symbol(c, "puzzlepiece.extension", 18, appleBlue)
-			label := "发现插件新版本：" + strings.Join(names, "、")
-			if a.pluginBusy && a.pluginMessage != "" {
-				label = a.pluginMessage
+		pill := ui.Box(c.Key("top-right-update-progress")).Width(barWidth).Height(26).Radius(13).
+			Background(appleBlue.Alpha(.16)).Border(1, appleBlue.Alpha(.35))
+		pill.Children(func() {
+			if pct > 0 {
+				ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(fillWidth).Radius(13).Background(appleBlue.Alpha(.78))
 			}
-			ui.Text(c, label).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(appleInk).SingleLine()
-			primaryButton(c.Key("banner-update-plugin"), "更新 "+firstName+" v"+firstVer).Disabled(a.pluginBusy || pState.busy).OnClick(func() {
-				a.updatePlugin(firstID, "")
+			textColor := appleInk
+			if pct >= 55 {
+				textColor = ui.Hex("#ffffff")
+			}
+			ui.Row(c).Fill().Center().Children(func() {
+				ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11.5).FontWeight(600).TextColor(textColor).SingleLine()
 			})
-			button(c.Key("banner-dismiss-plugin"), "稍后").OnClick(func() { a.pluginReleases.dismissed = true })
 		})
+	default:
+		btn := primaryButton(c.Key("top-right-update"), "更新").Height(26).Padding(0, 12).Radius(13).FontSize(12)
+		btn.OnClick(a.openPlayerUpdateDialog)
 	}
 }
 
-func (a *app) playerUpdateControls(c *ui.Context) {
-	pluginPageCaption(c, "播放器更新")
+func (a *app) openPlayerUpdateDialog() {
 	state := &a.playerUpdate
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "当前版本 · "+mygo.App.Version()).Grow(1).FontSize(13).TextColor(appleInk)
-		switch {
-		case state.installed:
-			primaryButton(c, "立即重启").Disabled(a.pluginBusy).OnClick(func() {
-				a.shutdown()
-				mygo.App.Relaunch()
-			})
-		case state.available != nil:
-			primaryButton(c, "下载并安装 "+state.available.Version).Disabled(state.busy || a.pluginBusy).OnClick(a.installPlayerUpdate)
-		case state.latestRelease != nil:
-			rel := *state.latestRelease
-			primaryButton(c, "下载 v"+rel.Version).OnClick(func() {
-				target := rel.DownloadURL
-				if target == "" {
-					target = rel.PageURL
-				}
-				_ = mygo.Shell.OpenExternal(target)
-			})
-		default:
-			button(c, "检查更新").Disabled(state.busy || a.pluginBusy).OnClick(a.checkPlayerUpdate)
-		}
-	})
-	if state.message != "" {
-		ui.Text(c, state.message).FontSize(12).TextColor(appleMuted).Wrap()
-	}
-}
-
-func (a *app) checkPlayerUpdate() {
-	state := &a.playerUpdate
-	if a.win == nil || state.busy || a.pluginBusy || a.pluginUpdating || state.installed {
+	state.showConfirmDialog = true
+	state.errMessage = ""
+	if state.notes != "" || state.notesBusy {
 		return
 	}
-	state.busy, state.message = true, "正在检查播放器更新…"
+	if state.available != nil && strings.TrimSpace(state.available.Notes) != "" {
+		state.notes = strings.TrimSpace(state.available.Notes)
+		return
+	}
+	if state.latestRelease != nil && strings.TrimSpace(state.latestRelease.Notes) != "" {
+		state.notes = strings.TrimSpace(state.latestRelease.Notes)
+		return
+	}
+	ver := a.pendingPlayerVersion()
+	if ver == "" || a.win == nil {
+		state.notes = "包含稳定性与播放体验优化。"
+		return
+	}
+	state.notesBusy = true
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 40*time.Second)
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		defer cancel()
-		update, err := mygo.Updater.Check(ctx)
+		notes, _ := plugins.FetchReleaseNotes(ctx, playerGitHubRepo, "v"+ver)
 		a.win.Update(func() {
 			if a.closed {
 				return
 			}
-			state.busy, state.available = false, update
-			switch {
-			case errors.Is(err, mygo.ErrUpdatesDisabled):
-				state.message = "当前版本或安装位置不支持应用内更新。请从 GitHub Releases 安装正式版，并确认安装位置可写。"
-			case err != nil && (strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403")):
-				state.message = "读取 GitHub 发布信息失败。私有仓库需要先安装并登录 GitHub CLI，或设置 GH_TOKEN。"
-			case err != nil:
-				state.message = "检查播放器更新失败 · " + err.Error()
-			case update == nil:
-				state.message = "已是最新版本。"
-			default:
-				state.dismissed = false
-				state.message = "发现新版本 v" + update.Version + "，点击即可直接下载更新。"
+			state.notesBusy = false
+			if strings.TrimSpace(notes) != "" {
+				state.notes = strings.TrimSpace(notes)
+			} else {
+				state.notes = "包含稳定性与播放体验优化。"
 			}
 		})
 	}()
 }
 
+// playerUpdateModals renders centered modal dialogs for:
+// 1) viewing release notes & confirming download;
+// 2) prompting to relaunch once the download hits 100%.
+func (a *app) playerUpdateModals(c *ui.Context) {
+	state := &a.playerUpdate
+	if !state.showConfirmDialog && !state.showRestartDialog {
+		return
+	}
+	overlay := ui.Box(c.Key("update-modal-overlay")).Absolute().Top(0).Bottom(0).Left(0).Right(0).
+		ZIndex(50).Background(ui.RGBA(0, 0, 0, .42)).Center()
+	overlay.Children(func() {
+		card := ui.Column(c.Key("update-modal-card")).Width(420).MaxWidth(460).Padding(22, 24).Gap(14).
+			Radius(16).Background(appleSurface).Border(1, appleHairline).Shadow(0, 18, 48, -8, ui.RGBA(0, 0, 0, .32))
+		glassPane(card, .92)
+		card.Children(func() {
+			if state.showRestartDialog {
+				ui.Text(c, "更新已准备就绪").FontSize(17).FontWeight(600).TextColor(appleInk)
+				ver := a.pendingPlayerVersion()
+				desc := "新版本已下载完成，重启应用即可完成更新替换。"
+				if ver != "" {
+					desc = fmt.Sprintf("新版本 v%s 已下载完成，重启应用即可完成更新替换。", ver)
+				}
+				ui.Text(c, desc).FontSize(13).TextColor(appleMuted).LineHeight(1.5).Wrap()
+				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Margin(6, 0, 0, 0).Children(func() {
+					button(c.Key("restart-dialog-later"), "稍后").OnClick(func() {
+						state.showRestartDialog = false
+					})
+					primaryButton(c.Key("restart-dialog-confirm"), "重启更新").Disabled(a.pluginBusy).OnClick(func() {
+						state.showRestartDialog = false
+						a.shutdown()
+						mygo.App.Relaunch()
+					})
+				})
+				return
+			}
+
+			ver := a.pendingPlayerVersion()
+			title := "发现新版本"
+			if ver != "" {
+				title = "发现新版本 v" + ver
+			}
+			ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(appleInk)
+
+			notesBox := ui.Scroll(c.Key("update-notes-scroll")).FillWidth().MaxHeight(220).Padding(12).Radius(10).
+				Background(appleCanvas).Border(1, appleHairline)
+			notesBox.Children(func() {
+				if state.notesBusy {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Spinner(c)
+						ui.Text(c, "正在读取更新内容…").FontSize(12.5).TextColor(appleMuted)
+					})
+				} else {
+					body := state.notes
+					if strings.TrimSpace(body) == "" {
+						body = "包含稳定性与播放体验优化。"
+					}
+					ui.Text(c, body).FontSize(12.5).TextColor(appleInk).LineHeight(1.55).Wrap()
+				}
+			})
+
+			if state.errMessage != "" {
+				ui.Text(c, state.errMessage).FontSize(12).TextColor(appleBlue).Wrap()
+			}
+
+			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Margin(4, 0, 0, 0).Children(func() {
+				button(c.Key("update-dialog-cancel"), "取消").OnClick(func() {
+					state.showConfirmDialog = false
+				})
+				primaryButton(c.Key("update-dialog-confirm"), "确定").Disabled(state.busy || a.pluginBusy).OnClick(func() {
+					state.showConfirmDialog = false
+					if state.available != nil {
+						a.installPlayerUpdate()
+					} else if state.latestRelease != nil {
+						target := state.latestRelease.DownloadURL
+						if target == "" {
+							target = state.latestRelease.PageURL
+						}
+						_ = mygo.Shell.OpenExternal(target)
+					}
+				})
+			})
+		})
+	})
+}
+
 // checkPlayerUpdateOnLaunch looks for a newer release without interrupting the
-// user; failures stay silent and the update page still offers a manual check.
+// user; when found, the top-right "更新" button appears automatically.
 func (a *app) checkPlayerUpdateOnLaunch() {
 	if a.win == nil || a.closed {
 		return
@@ -190,13 +227,13 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 					return
 				}
 				a.playerUpdate.available = update
-				a.playerUpdate.dismissed = false
-				a.playerUpdate.message = "发现新版本 v" + update.Version + "，点击即可直接下载更新。"
+				if strings.TrimSpace(update.Notes) != "" {
+					a.playerUpdate.notes = strings.TrimSpace(update.Notes)
+				}
 			})
 			return
 		}
 	}
-	// Fallback when in-app updater is unavailable: check GitHub releases directly.
 	releases, err := plugins.ListPlayerReleases(ctx, playerGitHubRepo, 3)
 	if err != nil || len(releases) == 0 {
 		return
@@ -212,8 +249,9 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 		}
 		rel := latest
 		a.playerUpdate.latestRelease = &rel
-		a.playerUpdate.dismissed = false
-		a.playerUpdate.message = "发现新版本 v" + latest.Version + "，点击即可下载。"
+		if strings.TrimSpace(latest.Notes) != "" {
+			a.playerUpdate.notes = strings.TrimSpace(latest.Notes)
+		}
 	})
 }
 
@@ -250,7 +288,6 @@ func (a *app) checkPluginUpdatesOnLaunch() {
 					a.pluginReleases.available = map[string]plugins.ReleaseInfo{}
 				}
 				a.pluginReleases.available[id] = *rel
-				a.pluginReleases.dismissed = false
 			})
 		}()
 	}
@@ -292,7 +329,9 @@ func (a *app) installPlayerUpdate() {
 		return
 	}
 	update := state.available
-	state.busy, state.message = true, "正在下载播放器更新…"
+	state.busy = true
+	state.progress = 0
+	state.errMessage = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 10*time.Minute)
 		defer cancel()
@@ -301,14 +340,14 @@ func (a *app) installPlayerUpdate() {
 			if total <= 0 {
 				return
 			}
-			percent := 100 * downloaded / total
-			if percent == lastPercent || (percent%5 != 0 && percent < 100) {
+			percent := min(100, 100*downloaded/total)
+			if percent == lastPercent {
 				return
 			}
 			lastPercent = percent
 			a.win.Update(func() {
 				if !a.closed && state.busy {
-					state.message = fmt.Sprintf("正在下载播放器更新 · %d%%", min(100, percent))
+					state.progress = int(percent)
 				}
 			})
 		})
@@ -318,12 +357,13 @@ func (a *app) installPlayerUpdate() {
 			}
 			state.busy = false
 			if err != nil {
-				state.message = "安装播放器更新失败 · " + err.Error()
+				state.errMessage = "下载更新失败 · " + err.Error()
+				state.showConfirmDialog = true
 				return
 			}
+			state.progress = 100
 			state.installed = true
-			state.dismissed = false
-			state.message = "更新已准备好，重启播放器后生效。"
+			state.showRestartDialog = true
 		})
 	}()
 }

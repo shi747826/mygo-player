@@ -16,6 +16,7 @@ type ReleaseInfo struct {
 	Tag         string
 	Version     string
 	PublishedAt string
+	Notes       string
 	PageURL     string
 	DownloadURL string
 	IsLatest    bool
@@ -26,8 +27,43 @@ type githubReleaseListItem struct {
 	Draft       bool          `json:"draft"`
 	Prerelease  bool          `json:"prerelease"`
 	PublishedAt string        `json:"published_at"`
+	Body        string        `json:"body"`
 	HTMLURL     string        `json:"html_url"`
 	Assets      []githubAsset `json:"assets"`
+}
+
+// FetchReleaseNotes returns the release body text for a given GitHub tag.
+func FetchReleaseNotes(ctx context.Context, repository, tag string) (string, error) {
+	return newGitHubInstaller().fetchReleaseNotes(ctx, repository, tag)
+}
+
+func (g githubInstaller) fetchReleaseNotes(ctx context.Context, repository, tag string) (string, error) {
+	link, err := parseGitHubLink(repository)
+	if err != nil {
+		return "", err
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return "", errors.New("missing release tag")
+	}
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/tags/%s", strings.TrimSuffix(g.apiBase, "/"), link.owner, link.repo, tag)
+	resp, err := g.request(ctx, endpoint, g.credential(ctx), "application/vnd.github+json")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	var rel githubReleaseListItem
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(rel.Body), nil
 }
 
 // ListPlayerReleases returns recent GitHub releases of the desktop player
@@ -65,6 +101,7 @@ func (g githubInstaller) listPlayerReleases(ctx context.Context, repository stri
 			Tag:         rel.TagName,
 			Version:     version,
 			PublishedAt: formatReleaseDate(rel.PublishedAt),
+			Notes:       strings.TrimSpace(rel.Body),
 			PageURL:     pageURL,
 			DownloadURL: downloadURL,
 			IsLatest:    len(out) == 0,

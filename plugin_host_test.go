@@ -167,14 +167,17 @@ func TestLegacyPluginUpdateOptionsAndCancellation(t *testing.T) {
 	attachUITestPlugin(t, a, plugins.Manifest{ID: id, Name: "测试来源", Version: "1.0.0", Capabilities: []string{"detail", "resolve"}})
 	a.page = "插件"
 	tt := ui.NewTester(a.view, 1280, 820)
-	if tt.HasText("选择新版 ZIP…") {
-		t.Fatal("plugin update options were open before selecting a plugin")
+	if !tt.HasText("测试来源") {
+		t.Fatalf("missing installed plugin row: %v", tt.Texts())
 	}
-	if err := tt.Click("更新…"); err != nil {
+	if tt.HasText("选择 ZIP…") {
+		t.Fatal("plugin install drawer should stay collapsed by default")
+	}
+	if err := tt.Click("安装插件…"); err != nil {
 		t.Fatal(err)
 	}
-	if a.pluginUpdateID != id || !tt.HasText("检查并更新") || !tt.HasText("选择新版 ZIP…") {
-		t.Fatalf("missing legacy update options: %v", tt.Texts())
+	if !a.showPluginInstall || !tt.HasText("选择 ZIP…") {
+		t.Fatalf("plugin install drawer did not open: %v", tt.Texts())
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
@@ -187,6 +190,58 @@ func TestLegacyPluginUpdateOptionsAndCancellation(t *testing.T) {
 	}
 	if ctx.Err() != context.Canceled || a.pluginMessage != "正在取消更新…" {
 		t.Fatal("cancel button did not cancel the plugin update")
+	}
+}
+
+func TestTopRightPlayerUpdateFlow(t *testing.T) {
+	cl, err := catalog.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(cl, nil)
+	defer a.cancel()
+	a.page = "推荐"
+
+	// No update yet: top-right update button stays hidden.
+	tt := ui.NewTester(a.view, 1280, 820)
+	if tt.HasText("更新") {
+		t.Fatal("update button should stay hidden when no newer release exists")
+	}
+
+	// Newer version detected: top-right "更新" button appears.
+	a.playerUpdate.latestRelease = &plugins.ReleaseInfo{
+		Tag: "v0.3.29", Version: "0.3.29", Notes: "1. 全新极简插件页\n2. 右上角一键更新",
+	}
+	tt = ui.NewTester(a.view, 1280, 820)
+	if err := tt.Click("更新"); err != nil {
+		t.Fatalf("expected top-right update button: %v", err)
+	}
+	if !a.playerUpdate.showConfirmDialog || !tt.HasText("发现新版本 v0.3.29") || !tt.HasText("1. 全新极简插件页\n2. 右上角一键更新") {
+		t.Fatalf("update notes dialog missing expected content: %v", tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("expected cancel button in update dialog: %v", err)
+	}
+	if a.playerUpdate.showConfirmDialog {
+		t.Fatal("cancel did not close update dialog")
+	}
+
+	// Downloading: top-right button turns into percentage progress pill.
+	a.playerUpdate.busy = true
+	a.playerUpdate.progress = 64
+	tt = ui.NewTester(a.view, 1280, 820)
+	if !tt.HasText("64%") {
+		t.Fatalf("expected 64%% progress pill in top-right: %v", tt.Texts())
+	}
+
+	// 100% completed: restart modal appears.
+	a.playerUpdate.busy = false
+	a.playerUpdate.progress = 100
+	a.playerUpdate.installed = true
+	a.playerUpdate.showRestartDialog = true
+	tt = ui.NewTester(a.view, 1280, 820)
+	if !tt.HasText("更新已准备就绪") || !tt.HasText("重启更新") {
+		t.Fatalf("expected restart modal at 100%%: %v", tt.Texts())
 	}
 }
 
