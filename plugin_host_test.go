@@ -208,30 +208,21 @@ func TestTopRightPlayerUpdateFlow(t *testing.T) {
 		t.Fatal("update button should stay hidden when no newer release exists")
 	}
 
-	// Newer version detected: top-right "更新" button appears.
+	// Newer version detected: top-right "更新" button appears (no changelog modal).
 	a.playerUpdate.latestRelease = &plugins.ReleaseInfo{
-		Tag: "v0.3.29", Version: "0.3.29", Notes: "1. 全新极简插件页\n2. 右上角一键更新",
+		Tag: "v0.3.31", Version: "0.3.31",
 	}
 	tt = ui.NewTester(a.view, 1280, 820)
-	if err := tt.Click("更新"); err != nil {
-		t.Fatalf("expected top-right update button: %v", err)
-	}
-	if !a.playerUpdate.showConfirmDialog || !tt.HasText("发现新版本 v0.3.29") || !tt.HasText("1. 全新极简插件页\n2. 右上角一键更新") {
-		t.Fatalf("update notes dialog missing expected content: %v", tt.Texts())
-	}
-	if err := tt.Click("取消"); err != nil {
-		t.Fatalf("expected cancel button in update dialog: %v", err)
-	}
-	if a.playerUpdate.showConfirmDialog {
-		t.Fatal("cancel did not close update dialog")
+	if !tt.HasText("更新") {
+		t.Fatalf("expected top-right update button: %v", tt.Texts())
 	}
 
-	// Downloading: top-right button turns into percentage progress pill.
+	// Downloading: top-right button turns into same-sized percentage pill.
 	a.playerUpdate.busy = true
 	a.playerUpdate.progress = 64
 	tt = ui.NewTester(a.view, 1280, 820)
 	if !tt.HasText("64%") {
-		t.Fatalf("expected 64%% progress pill in top-right: %v", tt.Texts())
+		t.Fatalf("expected 64%% pill in top-right: %v", tt.Texts())
 	}
 
 	// 100% completed: restart modal appears.

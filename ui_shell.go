@@ -5,8 +5,11 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
+	"strings"
 	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 const musicSidebarWidth = 232
@@ -159,6 +162,9 @@ func (a *app) musicSidebar(c *ui.Context) {
 				label = a.accountProfile.Display()
 			}
 			a.sidebarItem(c, "账号", label)
+		}
+		if ver := strings.TrimPrefix(strings.TrimSpace(mygo.App.Version()), "v"); ver != "" {
+			ui.Text(c, "v"+ver).FontSize(11).TextColor(appleMuted.Alpha(.75)).Padding(6, 10, 0, 10).SingleLine()
 		}
 	})
 }

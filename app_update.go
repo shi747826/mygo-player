@@ -20,10 +20,7 @@ type playerUpdateState struct {
 	busy              bool
 	progress          int
 	installed         bool
-	showConfirmDialog bool
 	showRestartDialog bool
-	notesBusy         bool
-	notes             string
 	errMessage        string
 }
 
@@ -49,95 +46,66 @@ func (a *app) pendingPlayerVersion() string {
 	return ""
 }
 
-// topRightUpdateControl renders the compact update button or progress pill in
-// the top-right corner of the app window whenever a newer player version exists.
+// topRightUpdateControl renders the compact update button in the top-right
+// corner. Clicking it starts downloading immediately and turns the same-sized
+// pill into a softer-tinted percentage indicator.
 func (a *app) topRightUpdateControl(c *ui.Context) {
 	state := &a.playerUpdate
 	if !a.hasPlayerUpdate() {
 		return
 	}
+	const (
+		pillWidth  float32 = 56
+		pillHeight float32 = 26
+		pillRadius float32 = 13
+	)
 	switch {
 	case state.installed:
-		btn := primaryButton(c.Key("top-right-relaunch"), "重启更新").Height(26).Padding(0, 12).Radius(13).FontSize(12)
+		btn := primaryButton(c.Key("top-right-relaunch"), "重启更新").Height(pillHeight).Padding(0, 12).Radius(pillRadius).FontSize(12)
 		btn.OnClick(func() { state.showRestartDialog = true })
 	case state.busy:
 		pct := min(100, max(0, state.progress))
-		const barWidth float32 = 88
-		fillWidth := barWidth * float32(pct) / 100
-		if fillWidth < 6 && pct > 0 {
-			fillWidth = 6
-		}
-		pill := ui.Box(c.Key("top-right-update-progress")).Width(barWidth).Height(26).Radius(13).
-			Background(appleBlue.Alpha(.16)).Border(1, appleBlue.Alpha(.35))
+		pill := ui.Row(c.Key("top-right-update-progress")).Width(pillWidth).Height(pillHeight).Radius(pillRadius).
+			Center().Background(appleBlue.Alpha(.55))
 		pill.Children(func() {
-			if pct > 0 {
-				ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(fillWidth).Radius(13).Background(appleBlue.Alpha(.78))
-			}
-			textColor := appleInk
-			if pct >= 55 {
-				textColor = ui.Hex("#ffffff")
-			}
-			ui.Row(c).Fill().Center().Children(func() {
-				ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11.5).FontWeight(600).TextColor(textColor).SingleLine()
-			})
+			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(12).FontWeight(500).TextColor(ui.Hex("#ffffff")).SingleLine()
 		})
 	default:
-		btn := primaryButton(c.Key("top-right-update"), "更新").Height(26).Padding(0, 12).Radius(13).FontSize(12)
-		btn.OnClick(a.openPlayerUpdateDialog)
+		btn := primaryButton(c.Key("top-right-update"), "更新").Width(pillWidth).Height(pillHeight).Padding(0, 0).Radius(pillRadius).FontSize(12)
+		btn.OnClick(a.startPlayerUpdate)
 	}
 }
 
-func (a *app) openPlayerUpdateDialog() {
+func (a *app) startPlayerUpdate() {
 	state := &a.playerUpdate
-	state.showConfirmDialog = true
+	if state.busy || a.pluginBusy {
+		return
+	}
 	state.errMessage = ""
-	if state.notes != "" || state.notesBusy {
+	if state.available != nil {
+		a.installPlayerUpdate()
 		return
 	}
-	if state.available != nil && strings.TrimSpace(state.available.Notes) != "" {
-		state.notes = strings.TrimSpace(state.available.Notes)
-		return
+	if state.latestRelease != nil {
+		target := state.latestRelease.DownloadURL
+		if target == "" {
+			target = state.latestRelease.PageURL
+		}
+		_ = mygo.Shell.OpenExternal(target)
 	}
-	if state.latestRelease != nil && strings.TrimSpace(state.latestRelease.Notes) != "" {
-		state.notes = strings.TrimSpace(state.latestRelease.Notes)
-		return
-	}
-	ver := a.pendingPlayerVersion()
-	if ver == "" || a.win == nil {
-		state.notes = "包含稳定性与播放体验优化。"
-		return
-	}
-	state.notesBusy = true
-	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-		defer cancel()
-		notes, _ := plugins.FetchReleaseNotes(ctx, playerGitHubRepo, "v"+ver)
-		a.win.Update(func() {
-			if a.closed {
-				return
-			}
-			state.notesBusy = false
-			if strings.TrimSpace(notes) != "" {
-				state.notes = strings.TrimSpace(notes)
-			} else {
-				state.notes = "包含稳定性与播放体验优化。"
-			}
-		})
-	}()
 }
 
-// playerUpdateModals renders centered modal dialogs for:
-// 1) viewing release notes & confirming download;
-// 2) prompting to relaunch once the download hits 100%.
+// playerUpdateModals renders the restart prompt once download reaches 100%,
+// or an error alert if an in-app update fails.
 func (a *app) playerUpdateModals(c *ui.Context) {
 	state := &a.playerUpdate
-	if !state.showConfirmDialog && !state.showRestartDialog {
+	if !state.showRestartDialog && state.errMessage == "" {
 		return
 	}
 	overlay := ui.Box(c.Key("update-modal-overlay")).Absolute().Top(0).Bottom(0).Left(0).Right(0).
 		ZIndex(50).Background(ui.RGBA(0, 0, 0, .42)).Center()
 	overlay.Children(func() {
-		card := ui.Column(c.Key("update-modal-card")).Width(420).MaxWidth(460).Padding(22, 24).Gap(14).
+		card := ui.Column(c.Key("update-modal-card")).Width(380).MaxWidth(420).Padding(22, 24).Gap(14).
 			Radius(16).Background(appleSurface).Border(1, appleHairline).Shadow(0, 18, 48, -8, ui.RGBA(0, 0, 0, .32))
 		glassPane(card, .92)
 		card.Children(func() {
@@ -162,50 +130,13 @@ func (a *app) playerUpdateModals(c *ui.Context) {
 				return
 			}
 
-			ver := a.pendingPlayerVersion()
-			title := "发现新版本"
-			if ver != "" {
-				title = "发现新版本 v" + ver
-			}
-			ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(appleInk)
-
-			notesBox := ui.Scroll(c.Key("update-notes-scroll")).FillWidth().MaxHeight(220).Padding(12).Radius(10).
-				Background(appleCanvas).Border(1, appleHairline)
-			notesBox.Children(func() {
-				if state.notesBusy {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Spinner(c)
-						ui.Text(c, "正在读取更新内容…").FontSize(12.5).TextColor(appleMuted)
-					})
-				} else {
-					body := state.notes
-					if strings.TrimSpace(body) == "" {
-						body = "包含稳定性与播放体验优化。"
-					}
-					ui.Text(c, body).FontSize(12.5).TextColor(appleInk).LineHeight(1.55).Wrap()
-				}
-			})
-
-			if state.errMessage != "" {
-				ui.Text(c, state.errMessage).FontSize(12).TextColor(appleBlue).Wrap()
-			}
-
+			ui.Text(c, "更新失败").FontSize(17).FontWeight(600).TextColor(appleInk)
+			ui.Text(c, state.errMessage).FontSize(13).TextColor(appleMuted).LineHeight(1.5).Wrap()
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Margin(4, 0, 0, 0).Children(func() {
-				button(c.Key("update-dialog-cancel"), "取消").OnClick(func() {
-					state.showConfirmDialog = false
+				button(c.Key("update-err-close"), "关闭").OnClick(func() {
+					state.errMessage = ""
 				})
-				primaryButton(c.Key("update-dialog-confirm"), "确定").Disabled(state.busy || a.pluginBusy).OnClick(func() {
-					state.showConfirmDialog = false
-					if state.available != nil {
-						a.installPlayerUpdate()
-					} else if state.latestRelease != nil {
-						target := state.latestRelease.DownloadURL
-						if target == "" {
-							target = state.latestRelease.PageURL
-						}
-						_ = mygo.Shell.OpenExternal(target)
-					}
-				})
+				primaryButton(c.Key("update-err-retry"), "重试").Disabled(state.busy || a.pluginBusy).OnClick(a.startPlayerUpdate)
 			})
 		})
 	})
@@ -227,9 +158,6 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 					return
 				}
 				a.playerUpdate.available = update
-				if strings.TrimSpace(update.Notes) != "" {
-					a.playerUpdate.notes = strings.TrimSpace(update.Notes)
-				}
 			})
 			return
 		}
@@ -249,9 +177,6 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 		}
 		rel := latest
 		a.playerUpdate.latestRelease = &rel
-		if strings.TrimSpace(latest.Notes) != "" {
-			a.playerUpdate.notes = strings.TrimSpace(latest.Notes)
-		}
 	})
 }
 
@@ -357,8 +282,7 @@ func (a *app) installPlayerUpdate() {
 			}
 			state.busy = false
 			if err != nil {
-				state.errMessage = "下载更新失败 · " + err.Error()
-				state.showConfirmDialog = true
+				state.errMessage = err.Error()
 				return
 			}
 			state.progress = 100
