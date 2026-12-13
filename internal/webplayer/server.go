@@ -331,16 +331,16 @@ function ensureHls(){if(window.Hls)return Promise.resolve(window.Hls);if(!hlsPro
 function failLoad(){loadFailure=true;hint.textContent='视频加载失败，请刷新地址或更换清晰度。';report();}
 function loadWithHls(url,gen){
   hlsTried=true;hlsRecoveries=0;destroyHls();
-  try{video.removeAttribute('src');video.load();}catch(_){}
+  try{if(typeof video.hasAttribute==='function'?video.hasAttribute('src'):!!video.src)video.removeAttribute('src');}catch(_){}
   ensureHls().then(Hls=>{
     if(gen!==generation)return;
     if(!Hls||!Hls.isSupported()){failLoad();return;}
-    const inst=new Hls({enableWorker:true,lowLatencyMode:false,backBufferLength:30,startPosition:pendingStart>0?pendingStart:-1,xhrSetup:(xhr,reqUrl)=>{if(/^https?:\/\//.test(reqUrl))xhr.open('GET',hlsProxyURL+'&u='+encodeURIComponent(reqUrl),true);}});
+    const inst=new Hls({enableWorker:true,lowLatencyMode:false,backBufferLength:30,nudgeOffset:0.2,nudgeMaxRetry:5,startPosition:pendingStart>0?pendingStart:-1,xhrSetup:(xhr,reqUrl)=>{if(/^https?:\/\//.test(reqUrl))xhr.open('GET',hlsProxyURL+'&u='+encodeURIComponent(reqUrl),true);}});
     hls=inst;
     inst.on(Hls.Events.ERROR,(_,data)=>{
       if(!data||!data.fatal||gen!==generation||hls!==inst)return;
       if(hlsRecoveries<3&&data.type===Hls.ErrorTypes.NETWORK_ERROR){hlsRecoveries+=1;inst.startLoad();return;}
-      if(hlsRecoveries<2&&data.type===Hls.ErrorTypes.MEDIA_ERROR){hlsRecoveries+=1;inst.recoverMediaError();return;}
+      if(hlsRecoveries<2&&data.type===Hls.ErrorTypes.MEDIA_ERROR){hlsRecoveries+=1;if(hlsRecoveries===2&&typeof inst.swapAudioCodec==='function')inst.swapAudioCodec();inst.recoverMediaError();return;}
       destroyHls();failLoad();
     });
     inst.loadSource(url);inst.attachMedia(video);applyRate();
@@ -356,6 +356,7 @@ for(const event of events)video.addEventListener(event,()=>{
   if(event==='error'){
     const code=video.error?video.error.code:0;
     if(code<=1)return;/*换源打断不算失败*/
+    if(hlsTried&&(hls||!video.src))return;/*HLS 模式错误由 Hls.Events.ERROR 统一上报*/
     if(!nativeHLS&&!hlsTried&&code===4&&currentURL){
       const gen=generation,u=currentURL;hlsTried=true;
       fetch(hlsProxyURL+'&u='+encodeURIComponent(u),{method:'HEAD',cache:'no-store'}).then(r=>{

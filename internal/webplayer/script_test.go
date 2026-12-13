@@ -369,9 +369,13 @@ function run(canPlayHls){
   win.window.playerLoad('https://cdn.invalid/video.mp4',0);
   assert.equal(win.instances[0].destroyed,true);
   assert.equal(win.video.src,'https://cdn.invalid/video.mp4');
-  // Switching back to HLS creates a fresh instance; up to three fatal network errors retry, then it fails.
+  // Switching back to HLS creates a fresh instance; spurious empty-src video error(4) is ignored while HLS owns playback.
   win.window.playerLoad('http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fep2.m3u8',12);
+  win.video.error={code:4};
+  for(const fn of win.video.listeners.error||[])fn();
+  win.video.error=null;
   await turn();
+  assert.equal(win.requests.at(-1).error,0);
   assert.equal(win.instances.length,2);
   assert.equal(win.instances[1].cfg.startPosition,12);
   for(let attempt=1;attempt<=3;attempt+=1){
