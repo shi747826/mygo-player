@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -146,7 +147,7 @@ func open(win *mygo.Window, source string, file *os.File, update func(func())) (
 			}
 			p.state = s
 			if s.Error != 0 {
-				p.err = mediaError(s.Error)
+				p.err = mediaErrorDetail(s.Error, s.ErrorDetail)
 			} else if s.ReadyState >= 2 {
 				// A later episode may play fine after an earlier one failed.
 				p.err = nil
@@ -424,6 +425,14 @@ func (p *Player) Close() error {
 	return nil
 }
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+func mediaErrorDetail(code int, detail string) error {
+	base := mediaError(code)
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return base
+	}
+	return fmt.Errorf("%s（%s）", base.Error(), detail)
+}
 func mediaError(code int) error {
 	switch code {
 	case 1:

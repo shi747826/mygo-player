@@ -1061,6 +1061,10 @@ func (a *app) retry() {
 			pos = p.Position
 		}
 	}
+	if a.player != nil && a.player.Err() != nil {
+		// 重试失败的分集时关闭旧播放器并清空预缓存，重新解析并建立干净的播放会话。
+		a.stopPlayer()
+	}
 	for i, e := range a.playingEpisodes {
 		if e.ID == a.playingEpisode.ID {
 			a.startEpisode(a.playingSeries, a.playingEpisodes, i, pos)

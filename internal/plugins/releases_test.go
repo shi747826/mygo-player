@@ -77,3 +77,27 @@ func TestListPlayerAndPluginReleases(t *testing.T) {
 		t.Fatalf("unexpected plugin releases: %+v", pluginRels)
 	}
 }
+
+func TestProbeLatestPlayerVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && r.URL.Path == "/example/player/releases/latest" {
+			w.Header().Set("Location", "https://github.com/example/player/releases/tag/v0.3.33")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	g := githubInstaller{
+		client:  srv.Client(),
+		apiBase: srv.URL,
+	}
+	ver, err := g.probeLatestVersion(context.Background(), "https://github.com/example/player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != "0.3.33" {
+		t.Fatalf("got version %q, want 0.3.33", ver)
+	}
+}

@@ -51,6 +51,7 @@ type videoState struct {
 	Duration        float64 `json:"duration"`
 	ReadyState      int     `json:"readyState"`
 	Error           int     `json:"error"`
+	ErrorDetail     string  `json:"errorDetail,omitempty"`
 	Paused          bool    `json:"paused"`
 	Ended           bool    `json:"ended"`
 }
@@ -237,7 +238,7 @@ func validAction(a ControlAction) bool {
 func validState(s videoState) bool {
 	// duration 超出 time.Duration 表示范围时拒绝，避免秒数转换溢出。
 	const maxSeconds = float64(int64(1<<63-1)) / float64(time.Second)
-	return finite(s.Volume) && s.Volume >= 0 && s.Volume <= 1 && finite(s.Rate) && (s.Rate == 0 || (s.Rate >= .25 && s.Rate <= 4)) && s.Sequence > 0 && finite(s.CurrentTime) && finite(s.Duration) && s.CurrentTime >= 0 && s.Duration >= 0 && s.CurrentTime < maxSeconds && s.Duration < maxSeconds && s.ReadyState >= 0 && s.ReadyState <= 4 && s.Error >= 0 && s.Error <= 4
+	return finite(s.Volume) && s.Volume >= 0 && s.Volume <= 1 && finite(s.Rate) && (s.Rate == 0 || (s.Rate >= .25 && s.Rate <= 4)) && s.Sequence > 0 && finite(s.CurrentTime) && finite(s.Duration) && s.CurrentTime >= 0 && s.Duration >= 0 && s.CurrentTime < maxSeconds && s.Duration < maxSeconds && s.ReadyState >= 0 && s.ReadyState <= 4 && s.Error >= 0 && s.Error <= 4 && len(s.ErrorDetail) <= 240 && utf8.ValidString(s.ErrorDetail)
 }
 
 func newProxyClient() *http.Client {
@@ -312,12 +313,12 @@ func playerHTML(source, stateURL string) string {
 const source=` + string(src) + `, endpoint=` + string(state) + `;
 const hlsScriptURL=endpoint.replace('/state?','/hls.js?'),hlsProxyURL=endpoint.replace('/state?','/hls-proxy?');
 const nativeHLS=typeof video.canPlayType==='function'&&video.canPlayType('application/vnd.apple.mpegurl')!=='';
-let sequence=0,sending=false,pending=null,wantPlay=false,lastReport='',loadFailure=false;
+let sequence=0,sending=false,pending=null,wantPlay=false,lastReport='',loadFailure=false,loadErrorCode=0,loadErrorDetail='';
 // 单元素播放：video 元素永不替换，换集只换 src，所以控制条的 timeupdate/click
 // 监听始终有效（进度条时间不再停在上一集）。generation 标识当前片源代号。
 let generation=0,switching=false,playToken=0,pendingStart=0,pendingSeek=false,desiredRate=1,applyingRate=false,silenced=false,resumeVolume=1;
-let hls=null,hlsPromise=null,hlsTried=false,hlsRecoveries=0,currentURL='';
-function snapshot(){return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:loadFailure?4:(video.error?video.error.code:0),paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:video.playbackRate};}
+let hls=null,hlsPromise=null,hlsTried=false,hlsNetRecoveries=0,hlsMediaRecoveries=0,currentURL='';
+function snapshot(){const mediaErr=(hlsTried&&(hls||!video.src))?0:(video.error?video.error.code:0);const errCode=loadFailure?(loadErrorCode||4):mediaErr;const errDetail=loadFailure?loadErrorDetail:(mediaErr&&video.error&&video.error.message?String(video.error.message).slice(0,200):'');return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:errCode,errorDetail:errDetail,paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:video.playbackRate};}
 async function flush(){if(sending)return;sending=true;try{while(pending){const body=pending;pending=null;try{const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(response.ok)lastReport=JSON.stringify({...body,sequence:0});}catch(_){}}}finally{sending=false;}}
 function report(){const next=snapshot();if(!sending&&JSON.stringify({...next,sequence:0})===lastReport)return;pending=next;void flush();}
 // playToken 让换集时尚未完成的 play() 失效，避免旧片源在静音后又出声。
@@ -328,26 +329,30 @@ function restoreSound(){if(!silenced)return;silenced=false;video.muted=false;vid
 function isHlsUrl(u){try{const p=new URL(u);if(/\.m3u8$/i.test(p.pathname)||/^\/hls(?:\/|$)/i.test(p.pathname))return true;for(const v of p.searchParams.values())if(/\.m3u8(?:$|[?#])/i.test(v))return true;}catch(_){}return false;}
 function destroyHls(){if(!hls)return;try{hls.destroy();}catch(_){}hls=null;}
 function ensureHls(){if(window.Hls)return Promise.resolve(window.Hls);if(!hlsPromise)hlsPromise=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=hlsScriptURL;s.onload=()=>window.Hls?resolve(window.Hls):reject(new Error('hls unavailable'));s.onerror=()=>reject(new Error('hls load failed'));(document.head||document.body).appendChild(s);});return hlsPromise;}
-function failLoad(){loadFailure=true;hint.textContent='视频加载失败，请刷新地址或更换清晰度。';report();}
+function failLoad(code,detail){loadFailure=true;loadErrorCode=code||4;loadErrorDetail=detail?String(detail).slice(0,200):'';hint.textContent='视频加载失败，请刷新地址或更换清晰度。';report();}
 function loadWithHls(url,gen){
-  hlsTried=true;hlsRecoveries=0;destroyHls();
+  hlsTried=true;hlsNetRecoveries=0;hlsMediaRecoveries=0;destroyHls();
   try{if(typeof video.hasAttribute==='function'?video.hasAttribute('src'):!!video.src)video.removeAttribute('src');}catch(_){}
   ensureHls().then(Hls=>{
     if(gen!==generation)return;
-    if(!Hls||!Hls.isSupported()){failLoad();return;}
-    const inst=new Hls({enableWorker:true,lowLatencyMode:false,backBufferLength:30,nudgeOffset:0.2,nudgeMaxRetry:5,startPosition:pendingStart>0?pendingStart:-1,xhrSetup:(xhr,reqUrl)=>{if(/^https?:\/\//.test(reqUrl))xhr.open('GET',hlsProxyURL+'&u='+encodeURIComponent(reqUrl),true);}});
+    if(!Hls||!Hls.isSupported()){failLoad(4,'hls unsupported');return;}
+    const inst=new Hls({enableWorker:true,lowLatencyMode:false,backBufferLength:30,nudgeOffset:0.2,nudgeMaxRetry:5,manifestLoadingTimeOut:20000,manifestLoadingMaxRetry:4,levelLoadingTimeOut:20000,levelLoadingMaxRetry:4,fragLoadingTimeOut:30000,fragLoadingMaxRetry:6,startPosition:pendingStart>0?pendingStart:-1,xhrSetup:(xhr,reqUrl)=>{if(/^https?:\/\//.test(reqUrl))xhr.open('GET',hlsProxyURL+'&u='+encodeURIComponent(reqUrl),true);}});
     hls=inst;
+    inst.on(Hls.Events.FRAG_BUFFERED,()=>{if(gen===generation&&hls===inst){hlsNetRecoveries=0;hlsMediaRecoveries=0;}});
     inst.on(Hls.Events.ERROR,(_,data)=>{
       if(!data||!data.fatal||gen!==generation||hls!==inst)return;
-      if(hlsRecoveries<3&&data.type===Hls.ErrorTypes.NETWORK_ERROR){hlsRecoveries+=1;inst.startLoad();return;}
-      if(hlsRecoveries<2&&data.type===Hls.ErrorTypes.MEDIA_ERROR){hlsRecoveries+=1;if(hlsRecoveries===2&&typeof inst.swapAudioCodec==='function')inst.swapAudioCodec();inst.recoverMediaError();return;}
-      destroyHls();failLoad();
+      if(hlsNetRecoveries<3&&data.type===Hls.ErrorTypes.NETWORK_ERROR){hlsNetRecoveries+=1;inst.startLoad();return;}
+      if(hlsMediaRecoveries<2&&data.type===Hls.ErrorTypes.MEDIA_ERROR){hlsMediaRecoveries+=1;if(hlsMediaRecoveries===2&&typeof inst.swapAudioCodec==='function')inst.swapAudioCodec();inst.recoverMediaError();return;}
+      const code=data.type===Hls.ErrorTypes.NETWORK_ERROR?2:(data.type===Hls.ErrorTypes.MEDIA_ERROR?3:4);
+      const status=data.response&&data.response.code?(' HTTP '+data.response.code):'';
+      const detail=(data.type||'hls')+':'+(data.details||'unknown')+status+(data.reason?(' '+data.reason):'');
+      destroyHls();failLoad(code,detail);
     });
     inst.loadSource(url);inst.attachMedia(video);applyRate();
-  }).catch(()=>{if(gen===generation)failLoad();});
+  }).catch(err=>{if(gen===generation)failLoad(4,err&&err.message?err.message:'hls init failed');});
 }
 function loadMedia(url){
-  currentURL=url;hlsTried=false;destroyHls();
+  currentURL=url;hlsTried=false;loadFailure=false;loadErrorCode=0;loadErrorDetail='';destroyHls();
   if(!nativeHLS&&isHlsUrl(url)){loadWithHls(url,generation);return;}
   video.src=url;applyRate();video.load();applyRate();
 }
@@ -362,11 +367,11 @@ for(const event of events)video.addEventListener(event,()=>{
       fetch(hlsProxyURL+'&u='+encodeURIComponent(u),{method:'HEAD',cache:'no-store'}).then(r=>{
         if(gen!==generation)return;
         const ct=(r&&r.headers&&typeof r.headers.get==='function'&&r.headers.get('content-type'))||'';
-        if(/mpegurl/i.test(ct))loadWithHls(u,gen);else failLoad();
-      }).catch(()=>{if(gen===generation)failLoad();});
+        if(/mpegurl/i.test(ct))loadWithHls(u,gen);else failLoad(4,video.error&&video.error.message?video.error.message:'');
+      }).catch(()=>{if(gen===generation)failLoad(4,video.error&&video.error.message?video.error.message:'');});
       return;
     }
-    loadFailure=true;hint.textContent='视频加载失败，请刷新地址或更换清晰度。';
+    loadFailure=true;loadErrorCode=code||4;loadErrorDetail=video.error&&video.error.message?String(video.error.message).slice(0,200):'';hint.textContent='视频加载失败，请刷新地址或更换清晰度。';
   }
   if(event==='ratechange'&&!applyingRate&&video.playbackRate!==desiredRate)applyRate();
   if(event==='loadedmetadata'){if(pendingSeek){pendingSeek=false;if(pendingStart>0){try{video.currentTime=Number.isFinite(video.duration)&&video.duration>0?Math.min(pendingStart,video.duration):pendingStart;}catch(_){}}}applyRate();}
@@ -379,7 +384,7 @@ window.playerCommand=(command,value)=>{switch(command){case 'play':wantPlay=true
 window.playerBeginSwitch=()=>{if(switching)return true;switching=true;playToken+=1;if(hls)try{hls.stopLoad();}catch(_){}if(!video.muted){silenced=true;resumeVolume=video.volume;video.muted=true;}try{video.pause();}catch(_){}report();return true;};
 // latest-wins：连续换源只有最后一次生效，前一次由 load() 打断，不再创建第二个
 // video 元素，因此同一时刻最多只有一路音频。
-window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;loadFailure=false;playToken+=1;switching=false;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
+window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;loadFailure=false;loadErrorCode=0;loadErrorDetail='';playToken+=1;switching=false;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
 applyRate();loadMedia(source);report();const timer=setInterval(report,500);window.addEventListener('pagehide',()=>{clearInterval(timer);destroyHls();video.pause();});
 ` + controlsJS + `
 })();</script></body></html>`

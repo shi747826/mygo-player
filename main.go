@@ -117,7 +117,7 @@ func main() {
 		} else {
 			app.loadPage("推荐", false)
 		}
-		go app.checkPlayerUpdateOnLaunch()
+		go app.watchPlayerUpdates()
 		go app.checkPluginUpdatesOnLaunch()
 		if *smoke {
 			go func() {

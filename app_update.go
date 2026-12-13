@@ -142,6 +142,59 @@ func (a *app) playerUpdateModals(c *ui.Context) {
 	})
 }
 
+const playerUpdatePollInterval = 60 * time.Second
+
+// watchPlayerUpdates checks immediately on launch and then polls GitHub every
+// minute using a zero-quota HEAD redirect probe so running desktop clients
+// surface the top-right "更新" button within ~1 minute of a new release.
+func (a *app) watchPlayerUpdates() {
+	if a.win == nil || a.closed {
+		return
+	}
+	a.checkPlayerUpdateOnLaunch()
+
+	ticker := time.NewTicker(playerUpdatePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-ticker.C:
+			if a.closed {
+				return
+			}
+			// Skip polling once an update is already detected, downloading, or installed.
+			alreadyHandled := false
+			done := make(chan struct{})
+			a.win.Update(func() {
+				alreadyHandled = a.closed || a.hasPlayerUpdate()
+				close(done)
+			})
+			select {
+			case <-done:
+			case <-a.ctx.Done():
+				return
+			}
+			if alreadyHandled {
+				continue
+			}
+
+			current := strings.TrimPrefix(strings.TrimSpace(mygo.App.Version()), "v")
+			if current == "" {
+				continue
+			}
+			probeCtx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+			latestVer, err := plugins.ProbeLatestPlayerVersion(probeCtx, playerGitHubRepo)
+			cancel()
+			if err != nil || !isNewerSemver(latestVer, current) {
+				continue
+			}
+			// A newer release was published; fetch the signed update manifest now.
+			a.checkPlayerUpdateOnLaunch()
+		}
+	}
+}
+
 // checkPlayerUpdateOnLaunch looks for a newer release without interrupting the
 // user; when found, the top-right "更新" button appears automatically.
 func (a *app) checkPlayerUpdateOnLaunch() {
@@ -158,6 +211,7 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 					return
 				}
 				a.playerUpdate.available = update
+				a.win.Invalidate()
 			})
 			return
 		}
@@ -177,6 +231,7 @@ func (a *app) checkPlayerUpdateOnLaunch() {
 		}
 		rel := latest
 		a.playerUpdate.latestRelease = &rel
+		a.win.Invalidate()
 	})
 }
 

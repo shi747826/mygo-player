@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -64,6 +65,56 @@ func (g githubInstaller) fetchReleaseNotes(ctx context.Context, repository, tag 
 		return "", err
 	}
 	return strings.TrimSpace(rel.Body), nil
+}
+
+// ProbeLatestPlayerVersion performs a lightweight HEAD request against
+// /releases/latest without following redirects. Reading the 302 Location header
+// discovers new releases within seconds without consuming GitHub REST API rate limits.
+func ProbeLatestPlayerVersion(ctx context.Context, repository string) (string, error) {
+	return newGitHubInstaller().probeLatestVersion(ctx, repository)
+}
+
+func (g githubInstaller) probeLatestVersion(ctx context.Context, repository string) (string, error) {
+	link, err := parseGitHubLink(repository)
+	if err != nil {
+		return "", err
+	}
+	base := "https://github.com"
+	if g.apiBase != "" && g.apiBase != "https://api.github.com" {
+		base = strings.TrimSuffix(g.apiBase, "/")
+	}
+	endpoint := fmt.Sprintf("%s/%s/%s/releases/latest", base, link.owner, link.repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "mygo-player-plugin-installer")
+	client := *g.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return "", fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	idx := strings.LastIndex(loc, "/releases/tag/")
+	if idx < 0 {
+		return "", errors.New("release tag not found in redirect")
+	}
+	tag := strings.TrimSpace(loc[idx+len("/releases/tag/"):])
+	if cut := strings.IndexAny(tag, "?#"); cut >= 0 {
+		tag = tag[:cut]
+	}
+	ver := strings.TrimPrefix(tag, "v")
+	if _, _, err := parsePluginVersion(ver); err != nil {
+		return "", err
+	}
+	return ver, nil
 }
 
 // ListPlayerReleases returns recent GitHub releases of the desktop player

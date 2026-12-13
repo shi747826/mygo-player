@@ -330,7 +330,7 @@ function run(canPlayHls){
   const instances=[];
   class FakeHls{
     static isSupported(){return true;}
-    static Events={ERROR:'hlsError'};
+    static Events={ERROR:'hlsError',FRAG_BUFFERED:'hlsFragBuffered'};
     static ErrorTypes={NETWORK_ERROR:'networkError',MEDIA_ERROR:'mediaError'};
     constructor(cfg){this.cfg=cfg;this.handlers={};this.destroyed=false;this.stopped=false;this.startLoadCalls=0;instances.push(this);}
     on(ev,fn){this.handlers[ev]=fn;}
@@ -369,24 +369,26 @@ function run(canPlayHls){
   win.window.playerLoad('https://cdn.invalid/video.mp4',0);
   assert.equal(win.instances[0].destroyed,true);
   assert.equal(win.video.src,'https://cdn.invalid/video.mp4');
-  // Switching back to HLS creates a fresh instance; spurious empty-src video error(4) is ignored while HLS owns playback.
+  // Switching back to HLS creates a fresh instance; stale video.error(4) from empty src is ignored both by event handler and snapshot().
   win.window.playerLoad('http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fep2.m3u8',12);
-  win.video.error={code:4};
+  win.video.error={code:4,message:'Empty src attribute'};
   for(const fn of win.video.listeners.error||[])fn();
-  win.video.error=null;
+  for(const fn of win.video.listeners.pause||[])fn();
   await turn();
   assert.equal(win.requests.at(-1).error,0);
+  win.video.error=null;
   assert.equal(win.instances.length,2);
   assert.equal(win.instances[1].cfg.startPosition,12);
   for(let attempt=1;attempt<=3;attempt+=1){
-    win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError'});
+    win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError',details:'manifestLoadError',response:{code:502}});
     assert.equal(win.instances[1].startLoadCalls,attempt);
     assert.equal(win.instances[1].destroyed,false);
   }
-  win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError'});
+  win.instances[1].handlers.hlsError('hlsError',{fatal:true,type:'networkError',details:'manifestLoadError',response:{code:502}});
   assert.equal(win.instances[1].destroyed,true);
   await turn();
-  assert.equal(win.requests.at(-1).error,4);
+  assert.equal(win.requests.at(-1).error,2);
+  assert.match(win.requests.at(-1).errorDetail,/networkError:manifestLoadError HTTP 502/);
   // 2) Native HLS browser (macOS WKWebView): skips hls.js and sets video.src directly.
   const mac=run('maybe');
   await turn();
