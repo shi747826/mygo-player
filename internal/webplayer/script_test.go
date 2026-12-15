@@ -326,7 +326,7 @@ const hlsHarness = `
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 const turn=()=>new Promise(setImmediate);
-function run(canPlayHls){
+function run(canPlayHls,userAgent=''){
   const instances=[];
   class FakeHls{
     static isSupported(){return true;}
@@ -350,7 +350,7 @@ function run(canPlayHls){
   const requests=[];
   const stubEl={textContent:'',hidden:false,firstChild:null,style:{setProperty(){}},dataset:{},classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},appendChild(){},removeChild(){},replaceChildren(){},querySelectorAll(){return [];},contains(){return false;}};
   const document={documentElement:{clientWidth:900},body:stubEl,head:stubEl,getElementById:id=>id==='video'?video:stubEl,createElement:()=>stubEl,createElementNS:()=>stubEl,querySelectorAll:()=>[],addEventListener(){}};
-  vm.runInNewContext(script,{document,window,URL,fetch:(url,options)=>{if(options&&options.body)requests.push({url,...JSON.parse(options.body)});return Promise.resolve({ok:true,headers:{get:()=>''}});},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},console});
+  vm.runInNewContext(script,{document,window,navigator:{userAgent},URL,fetch:(url,options)=>{if(options&&options.body)requests.push({url,...JSON.parse(options.body)});return Promise.resolve({ok:true,headers:{get:()=>''}});},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},console});
   return {video,window,instances,requests};
 }
 (async()=>{
@@ -389,11 +389,20 @@ function run(canPlayHls){
   await turn();
   assert.equal(win.requests.at(-1).error,2);
   assert.match(win.requests.at(-1).errorDetail,/networkError:manifestLoadError HTTP 502/);
-  // 2) Native HLS browser (macOS WKWebView): skips hls.js and sets video.src directly.
-  const mac=run('maybe');
+  // 2) Native HLS browser (macOS WKWebView): skips hls.js initially, but falls back to hls.js if native HLS errors(4).
+  const mac=run('maybe','Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15');
   await turn();
   assert.equal(mac.instances.length,0);
   assert.equal(mac.video.src,'http://127.0.0.1:54321/hls?u=https%3A%2F%2Fcdn.invalid%2Fclip.m3u8');
+  mac.video.error={code:4};
+  for(const fn of mac.video.listeners.error||[])fn();
+  await turn();
+  assert.equal(mac.instances.length,1);
+  assert.equal(mac.requests.at(-1).error,0);
+  // 3) Chromium/WebView2 reporting canPlayType('application/vnd.apple.mpegurl')='maybe' still uses hls.js immediately.
+  const winMaybe=run('maybe','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Edg/134.0.0.0');
+  await turn();
+  assert.equal(winMaybe.instances.length,1);
   console.log('hls.js fallback, proxy xhrSetup, switch cleanup, recovery and native bypass verified');
 })().catch(error=>{console.error(error);process.exitCode=1});
 `

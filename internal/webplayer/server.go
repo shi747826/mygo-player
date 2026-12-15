@@ -312,13 +312,14 @@ func playerHTML(source, stateURL string) string {
 (()=>{'use strict';const hint=document.getElementById('hint');const video=document.getElementById('video');
 const source=` + string(src) + `, endpoint=` + string(state) + `;
 const hlsScriptURL=endpoint.replace('/state?','/hls.js?'),hlsProxyURL=endpoint.replace('/state?','/hls-proxy?');
-const nativeHLS=typeof video.canPlayType==='function'&&video.canPlayType('application/vnd.apple.mpegurl')!=='';
+const isChromium=typeof navigator!=='undefined'&&/\bChrome\//i.test(navigator.userAgent||'');
+const nativeHLS=!isChromium&&typeof video.canPlayType==='function'&&video.canPlayType('application/vnd.apple.mpegurl')!=='';
 let sequence=0,sending=false,pending=null,wantPlay=false,lastReport='',loadFailure=false,loadErrorCode=0,loadErrorDetail='';
 // 单元素播放：video 元素永不替换，换集只换 src，所以控制条的 timeupdate/click
 // 监听始终有效（进度条时间不再停在上一集）。generation 标识当前片源代号。
 let generation=0,switching=false,playToken=0,pendingStart=0,pendingSeek=false,desiredRate=1,applyingRate=false,silenced=false,resumeVolume=1;
 let hls=null,hlsPromise=null,hlsTried=false,hlsNetRecoveries=0,hlsMediaRecoveries=0,currentURL='';
-function snapshot(){const mediaErr=(hlsTried&&(hls||!video.src))?0:(video.error?video.error.code:0);const errCode=loadFailure?(loadErrorCode||4):mediaErr;const errDetail=loadFailure?loadErrorDetail:(mediaErr&&video.error&&video.error.message?String(video.error.message).slice(0,200):'');return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:errCode,errorDetail:errDetail,paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:video.playbackRate};}
+function snapshot(){const mediaErr=hlsTried?0:(video.error?video.error.code:0);const errCode=loadFailure?(loadErrorCode||4):mediaErr;const rawDetail=loadFailure?loadErrorDetail:(mediaErr&&video.error&&video.error.message?String(video.error.message).slice(0,200):'');const errDetail=errCode?(rawDetail||('native='+(nativeHLS?1:0)+' hls='+(hlsTried?1:0)+' code='+errCode)):'';return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:errCode,errorDetail:errDetail,paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:video.playbackRate};}
 async function flush(){if(sending)return;sending=true;try{while(pending){const body=pending;pending=null;try{const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(response.ok)lastReport=JSON.stringify({...body,sequence:0});}catch(_){}}}finally{sending=false;}}
 function report(){const next=snapshot();if(!sending&&JSON.stringify({...next,sequence:0})===lastReport)return;pending=next;void flush();}
 // playToken 让换集时尚未完成的 play() 失效，避免旧片源在静音后又出声。
@@ -352,7 +353,7 @@ function loadWithHls(url,gen){
   }).catch(err=>{if(gen===generation)failLoad(4,err&&err.message?err.message:'hls init failed');});
 }
 function loadMedia(url){
-  currentURL=url;hlsTried=false;loadFailure=false;loadErrorCode=0;loadErrorDetail='';destroyHls();
+  destroyHls();currentURL=url;hlsTried=false;loadFailure=false;loadErrorCode=0;loadErrorDetail='';
   if(!nativeHLS&&isHlsUrl(url)){loadWithHls(url,generation);return;}
   video.src=url;applyRate();video.load();applyRate();
 }
@@ -361,14 +362,15 @@ for(const event of events)video.addEventListener(event,()=>{
   if(event==='error'){
     const code=video.error?video.error.code:0;
     if(code<=1)return;/*换源打断不算失败*/
-    if(hlsTried&&(hls||!video.src))return;/*HLS 模式错误由 Hls.Events.ERROR 统一上报*/
-    if(!nativeHLS&&!hlsTried&&code===4&&currentURL){
+    if(hlsTried)return;/*HLS 模式错误由 Hls.Events.ERROR 统一上报*/
+    if(!hlsTried&&(code===3||code===4)&&currentURL){
       const gen=generation,u=currentURL;hlsTried=true;
+      if(isHlsUrl(u)){loadWithHls(u,gen);return;}
       fetch(hlsProxyURL+'&u='+encodeURIComponent(u),{method:'HEAD',cache:'no-store'}).then(r=>{
         if(gen!==generation)return;
         const ct=(r&&r.headers&&typeof r.headers.get==='function'&&r.headers.get('content-type'))||'';
-        if(/mpegurl/i.test(ct))loadWithHls(u,gen);else failLoad(4,video.error&&video.error.message?video.error.message:'');
-      }).catch(()=>{if(gen===generation)failLoad(4,video.error&&video.error.message?video.error.message:'');});
+        if(/mpegurl/i.test(ct))loadWithHls(u,gen);else failLoad(code,video.error&&video.error.message?video.error.message:('native-head-ct='+(ct||'none')));
+      }).catch(()=>{if(gen===generation)failLoad(code,video.error&&video.error.message?video.error.message:'native-head-failed');});
       return;
     }
     loadFailure=true;loadErrorCode=code||4;loadErrorDetail=video.error&&video.error.message?String(video.error.message).slice(0,200):'';hint.textContent='视频加载失败，请刷新地址或更换清晰度。';
