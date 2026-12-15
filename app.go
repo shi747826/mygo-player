@@ -684,17 +684,24 @@ func (a *app) startEpisodeWithMode(s catalog.Series, eps []catalog.Episode, idx 
 
 	// Foreground and background use the same worker, including an in-flight
 	// preload selected before its Resolve completes.
-	a.preparing = true
-	a.playMessage = "正在准备视频…"
 	cache := a.ensureEpisodeCache()
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.playCancel = cancel
 	ahead := 0
 	if a.autoplay {
 		ahead = episodeCacheAhead
 	}
+	window := a.episodeWindow(ahead)
+	if prep := cache.takeReady(ep.ID, window); prep != nil {
+		a.preparing = false
+		a.playMessage = ""
+		a.adoptMedia(id, prep, pos, playWhenReady)
+		return
+	}
+	a.preparing = true
+	a.playMessage = "正在准备视频…"
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.playCancel = cancel
 	win := a.win
-	cache.selectEpisode(ctx, ep.ID, a.episodeWindow(ahead), func(prep *preparedEpisode, err error) {
+	cache.selectEpisode(ctx, ep.ID, window, func(prep *preparedEpisode, err error) {
 		if win == nil {
 			if prep != nil {
 				prep.close()
@@ -810,10 +817,7 @@ func (a *app) adoptMedia(id int, prep *preparedEpisode, pos float64, playWhenRea
 	if !a.qualityChosen {
 		a.quality = highestQuality(a.qualities, prep.media.Definition)
 	}
-	if a.awaitingMedia {
-		a.preparing = true
-		a.playMessage = "正在准备视频…"
-	} else {
+	if !a.awaitingMedia {
 		a.preparing = false
 		a.playMessage = ""
 	}

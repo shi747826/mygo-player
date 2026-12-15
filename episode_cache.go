@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,10 +14,35 @@ import (
 )
 
 const (
-	episodeCacheAhead     = 10
-	episodeReadyTTL       = 25 * time.Minute
-	maxBackgroundAttempts = 5
+	episodeCacheAhead       = 10
+	episodeReadyTTL         = 25 * time.Minute
+	episodeLoopbackReadyTTL = 2 * time.Hour
+	maxBackgroundAttempts   = 5
 )
+
+func isLoopbackMediaURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (p *preparedEpisode) expired(now time.Time) bool {
+	if p == nil || p.preparedAt.IsZero() {
+		return false
+	}
+	ttl := episodeReadyTTL
+	if isLoopbackMediaURL(p.media.URL) {
+		ttl = episodeLoopbackReadyTTL
+	}
+	return now.Sub(p.preparedAt) > ttl
+}
 
 type prefetchResolver interface {
 	ResolvePrefetch(context.Context, string, string) (pluginapi.Media, error)
@@ -116,6 +144,34 @@ func (c *episodeCache) setWindowLocked(ids []string) bool {
 	return evicted
 }
 
+// takeReady atomically claims an already-prepared, non-expired episode and
+// advances the forward cache window without waiting on the background worker.
+func (c *episodeCache) takeReady(id string, window []string) *preparedEpisode {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	now := time.Now()
+	p := c.ready[id]
+	if p == nil || p.expired(now) {
+		if p != nil {
+			delete(c.ready, id)
+			p.close()
+		}
+		c.mu.Unlock()
+		return nil
+	}
+	delete(c.ready, id)
+	delete(c.failures, id)
+	c.request = nil
+	c.setWindowLocked(window)
+	c.mu.Unlock()
+	c.notify()
+	c.signal()
+	return p
+}
+
 // selectEpisode atomically moves the window and replaces the foreground waiter.
 // A matching Resolve survives; other work yields before the next Resolve.
 func (c *episodeCache) selectEpisode(ctx context.Context, id string, window []string, done func(*preparedEpisode, error)) {
@@ -186,7 +242,7 @@ func (c *episodeCache) run() {
 		}
 		now := time.Now()
 		for id, p := range c.ready {
-			if p != nil && !p.preparedAt.IsZero() && now.Sub(p.preparedAt) > episodeReadyTTL {
+			if p.expired(now) {
 				delete(c.ready, id)
 				p.close()
 			}
@@ -272,6 +328,11 @@ func (c *episodeCache) run() {
 			previous := c.failures[id]
 			attempts := previous.attempts + 1
 			delay := c.retryDelays[min(previous.attempts, len(c.retryDelays)-1)]
+			// Keep the immediately next episode (N+1) retrying quickly so later
+			// episodes don't fill the cache while N+1 stays uncached.
+			if len(c.order) > 0 && c.order[0] == id && delay > 5*time.Second {
+				delay = 5 * time.Second
+			}
 			terminal := !retryableBackgroundPlayback(err) || attempts >= maxBackgroundAttempts
 			c.failures[id] = episodeRetry{attempts: attempts, at: time.Now().Add(delay), terminal: terminal}
 			if req != nil && req.id == id {
