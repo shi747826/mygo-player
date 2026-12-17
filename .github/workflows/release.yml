@@ -46,6 +46,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: ${{ matrix.platform != 'darwin-arm64' }}
       - name: Test and vet on macOS
         if: matrix.platform == 'darwin-arm64'
         run: |
