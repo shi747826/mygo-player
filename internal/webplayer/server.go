@@ -317,15 +317,16 @@ const nativeHLS=!isChromium&&typeof video.canPlayType==='function'&&video.canPla
 let sequence=0,sending=false,pending=null,wantPlay=false,lastReport='',loadFailure=false,loadErrorCode=0,loadErrorDetail='';
 // 单元素播放：video 元素永不替换，换集只换 src，所以控制条的 timeupdate/click
 // 监听始终有效（进度条时间不再停在上一集）。generation 标识当前片源代号。
-let generation=0,switching=false,playToken=0,pendingStart=0,pendingSeek=false,desiredRate=1,applyingRate=false,silenced=false,resumeVolume=1;
+let generation=0,switching=false,playToken=0,pendingStart=0,pendingSeek=false,desiredRate=1,boostRate=0,applyingRate=false,silenced=false,resumeVolume=1;
 let hls=null,hlsPromise=null,hlsTried=false,hlsNetRecoveries=0,hlsMediaRecoveries=0,currentURL='';
-function snapshot(){const mediaErr=hlsTried?0:(video.error?video.error.code:0);const errCode=loadFailure?(loadErrorCode||4):mediaErr;const rawDetail=loadFailure?loadErrorDetail:(mediaErr&&video.error&&video.error.message?String(video.error.message).slice(0,200):'');const errDetail=errCode?(rawDetail||('native='+(nativeHLS?1:0)+' hls='+(hlsTried?1:0)+' code='+errCode)):'';return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:errCode,errorDetail:errDetail,paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:video.playbackRate};}
+function effectiveRate(){return boostRate>0?boostRate:desiredRate;}
+function snapshot(){const mediaErr=hlsTried?0:(video.error?video.error.code:0);const errCode=loadFailure?(loadErrorCode||4):mediaErr;const rawDetail=loadFailure?loadErrorDetail:(mediaErr&&video.error&&video.error.message?String(video.error.message).slice(0,200):'');const errDetail=errCode?(rawDetail||('native='+(nativeHLS?1:0)+' hls='+(hlsTried?1:0)+' code='+errCode)):'';return {sequence:++sequence,mediaGeneration:generation,currentTime:Number.isFinite(video.currentTime)?video.currentTime:0,duration:Number.isFinite(video.duration)?video.duration:0,readyState:video.readyState,error:errCode,errorDetail:errDetail,paused:video.paused,ended:video.ended,volume:video.muted?0:video.volume,rate:boostRate>0?desiredRate:video.playbackRate};}
 async function flush(){if(sending)return;sending=true;try{while(pending){const body=pending;pending=null;try{const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(response.ok)lastReport=JSON.stringify({...body,sequence:0});}catch(_){}}}finally{sending=false;}}
 function report(){const next=snapshot();if(!sending&&JSON.stringify({...next,sequence:0})===lastReport)return;pending=next;void flush();}
 // playToken 让换集时尚未完成的 play() 失效，避免旧片源在静音后又出声。
 async function play(){if(!wantPlay||switching)return;const token=++playToken;let started=false;try{await video.play();started=true;}catch(error){if(token!==playToken)return;if(!wantPlay||error.name==='AbortError')return;video.muted=true;try{await video.play();started=true;}catch(_){hint.textContent='自动播放被阻止';}}if(token!==playToken){if(switching)try{video.pause();}catch(_){}return;}if(started)report();}
 // video.load() 会把 playbackRate 重置成 defaultPlaybackRate，两者一起设置才保得住 2 倍速。
-function applyRate(){applyingRate=true;try{video.defaultPlaybackRate=desiredRate;if(video.playbackRate!==desiredRate)video.playbackRate=desiredRate;}catch(_){}applyingRate=false;}
+function applyRate(){applyingRate=true;const target=effectiveRate();try{video.defaultPlaybackRate=target;if(video.playbackRate!==target)video.playbackRate=target;}catch(_){}applyingRate=false;}
 function restoreSound(){if(!silenced)return;silenced=false;video.muted=false;video.volume=resumeVolume;}
 function isHlsUrl(u){try{const p=new URL(u);if(/\.m3u8$/i.test(p.pathname)||/^\/hls(?:\/|$)/i.test(p.pathname))return true;for(const v of p.searchParams.values())if(/\.m3u8(?:$|[?#])/i.test(v))return true;}catch(_){}return false;}
 function destroyHls(){if(!hls)return;try{hls.destroy();}catch(_){}hls=null;}
@@ -375,18 +376,20 @@ for(const event of events)video.addEventListener(event,()=>{
     }
     loadFailure=true;loadErrorCode=code||4;loadErrorDetail=video.error&&video.error.message?String(video.error.message).slice(0,200):'';hint.textContent='视频加载失败，请刷新地址或更换清晰度。';
   }
-  if(event==='ratechange'&&!applyingRate&&video.playbackRate!==desiredRate)applyRate();
+  if(event==='ratechange'&&!applyingRate&&video.playbackRate!==effectiveRate())applyRate();
   if(event==='loadedmetadata'){if(pendingSeek){pendingSeek=false;if(pendingStart>0){try{video.currentTime=Number.isFinite(video.duration)&&video.duration>0?Math.min(pendingStart,video.duration):pendingStart;}catch(_){}}}applyRate();}
   if((event==='loadedmetadata'||event==='canplay')&&wantPlay&&!switching)void play();
   report();
 });
+window.playerBaseRate=()=>desiredRate;
+window.playerBoostRate=rate=>{boostRate=Number.isFinite(rate)&&rate>0?Math.max(.25,Math.min(4,rate)):0;applyRate();return boostRate;};
 window.playerCommand=(command,value)=>{switch(command){case 'play':wantPlay=true;void play();break;case 'pause':wantPlay=false;video.pause();break;case 'seek':video.currentTime=Number.isFinite(video.duration)?Math.min(value,video.duration):value;break;case 'rate':if(Number.isFinite(value)){desiredRate=Math.max(.25,Math.min(4,value));applyRate();}break;case 'volume':video.volume=value;video.muted=value===0;if(value>0){resumeVolume=value;silenced=false;}break;}report();return true;};
 // 宿主开始解析下一集时调用：立刻静音并暂停旧片源，保留最后一帧和全屏状态，
 // 同时让未完成的 play() 失效。之后的 playerLoad 换源并恢复声音与播放。
-window.playerBeginSwitch=()=>{if(switching)return true;switching=true;playToken+=1;if(hls)try{hls.stopLoad();}catch(_){}if(!video.muted){silenced=true;resumeVolume=video.volume;video.muted=true;}try{video.pause();}catch(_){}report();return true;};
+window.playerBeginSwitch=()=>{if(switching)return true;switching=true;boostRate=0;playToken+=1;if(hls)try{hls.stopLoad();}catch(_){}if(!video.muted){silenced=true;resumeVolume=video.volume;video.muted=true;}try{video.pause();}catch(_){}report();return true;};
 // latest-wins：连续换源只有最后一次生效，前一次由 load() 打断，不再创建第二个
 // video 元素，因此同一时刻最多只有一路音频。
-window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;loadFailure=false;loadErrorCode=0;loadErrorDetail='';playToken+=1;switching=false;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
+window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;boostRate=0;loadFailure=false;loadErrorCode=0;loadErrorDetail='';playToken+=1;switching=false;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
 applyRate();loadMedia(source);report();const timer=setInterval(report,500);window.addEventListener('pagehide',()=>{clearInterval(timer);destroyHls();video.pause();});
 ` + controlsJS + `
 })();</script></body></html>`

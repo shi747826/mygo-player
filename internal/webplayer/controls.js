@@ -22,7 +22,7 @@ if(ui&&typeof ui.addEventListener==='function'){
  function toggle(){window.playerCommand(video.paused?'play':'pause',0);reveal();}
  function full(value){void action('fullscreen',value);}
  function clock(seconds){seconds=Math.max(0,Math.floor(Number.isFinite(seconds)?seconds:0));const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=String(seconds%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+s:String(m).padStart(2,'0')+':'+s;}
- function sync(){icon('toggle-play',video.paused?'play':'pause');get('toggle-play').setAttribute('aria-label',video.paused?'播放':'暂停');get('time').textContent=clock(video.currentTime)+' / '+clock(video.duration);get('rate').textContent=video.playbackRate===1?'倍速':video.playbackRate+'×';icon('volume-button',video.muted||video.volume===0?'mute':'volume');seek.disabled=!Number.isFinite(video.duration)||video.duration<=0;if(!dragging){seek.value=seek.disabled?'0':String(Math.round(video.currentTime/video.duration*1000));seek.style.setProperty('--progress',Number(seek.value)/10+'%');}report();}
+ function sync(){icon('toggle-play',video.paused?'play':'pause');get('toggle-play').setAttribute('aria-label',video.paused?'播放':'暂停');get('time').textContent=clock(video.currentTime)+' / '+clock(video.duration);const shownRate=typeof window.playerBaseRate==='function'?window.playerBaseRate():video.playbackRate;get('rate').textContent=shownRate===1?'倍速':shownRate+'×';icon('volume-button',video.muted||video.volume===0?'mute':'volume');seek.disabled=!Number.isFinite(video.duration)||video.duration<=0;if(!dragging){seek.value=seek.disabled?'0':String(Math.round(video.currentTime/video.duration*1000));seek.style.setProperty('--progress',Number(seek.value)/10+'%');}report();}
  function item(parent,label,selected,callback){const button=document.createElement('button');button.type='button';button.className='menu-item';button.textContent=label;button.setAttribute('role','menuitemradio');button.setAttribute('aria-checked',String(selected));button.addEventListener('click',()=>{callback();closeMenu();});parent.appendChild(button);return button;}
  function drawMenu(){menu.replaceChildren();const title=document.createElement('div');title.className='menu-title';title.textContent={quality:'画质',episode:'选集',rate:'播放速度','volume-button':'音量',settings:'播放设置'}[opened];menu.appendChild(title);
   if(opened==='quality'){if(!config.qualities.length)title.textContent='暂无可选画质';for(const quality of config.qualities)item(menu,quality,quality===config.quality,()=>void action('quality',quality));}
@@ -40,7 +40,7 @@ if(ui&&typeof ui.addEventListener==='function'){
      if(typeof requestAnimationFrame==='function')requestAnimationFrame(scroll);else scroll();
    }
   }
-  if(opened==='rate')for(const rate of [.5,.75,1,1.25,1.5,2,3,4])item(menu,rate===1?'正常 · 1×':rate+'×',rate===video.playbackRate,()=>window.playerCommand('rate',rate));
+  if(opened==='rate'){const baseRate=typeof window.playerBaseRate==='function'?window.playerBaseRate():video.playbackRate;for(const rate of [.5,.75,1,1.25,1.5,2,3,4])item(menu,rate===1?'正常 · 1×':rate+'×',rate===baseRate,()=>window.playerCommand('rate',rate));}
   if(opened==='settings')for(const [label,key,name] of [['自动连播','autoplay','autoplay'],['竖屏模式','portrait','portrait'],['窗口置顶','pinned','pin']])item(menu,(config[key]?'✓  ':'')+label,config[key],()=>void action(name,!config[key]));
  }
  // 弹层对齐到触发按钮：水平居中在按钮上方，并限制在窗口内。
@@ -175,9 +175,47 @@ if(ui&&typeof ui.addEventListener==='function'){
  seek.addEventListener('pointermove',event=>{if(dragging||!Number.isFinite(video.duration)||video.duration<=0||!seek.getBoundingClientRect)return;const r=seek.getBoundingClientRect();if(!r||r.width<=0)return;const ratio=Math.max(0,Math.min(1,(event.clientX-r.left)/r.width));preview.textContent=clock(ratio*video.duration);preview.hidden=false;positionPreview(ratio);});
  seek.addEventListener('pointerleave',()=>{if(!dragging)preview.hidden=true;});
  document.addEventListener('pointermove',reveal);document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target)&&!menuButtons.some(id=>get(id).contains(event.target)))closeMenu();reveal();});ui.addEventListener('focusin',reveal);ui.addEventListener('focusout',()=>setTimeout(reveal,0));
- document.addEventListener('keydown',event=>{const target=event.target,tag=target&&target.tagName;if(event.key==='Escape'){event.preventDefault();closeMenu();hideVolumePanel();closeDm();if(config.fullscreen)full(false);else if(config.windowFullscreen)void action('windowFullscreen',false);return;}if(event.altKey||event.ctrlKey||event.metaKey||tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(target&&target.isContentEditable))return;if((event.code==='Space'||event.key===' ')&&tag==='BUTTON')return;switch(event.key){case ' ':case 'Spacebar':event.preventDefault();toggle();break;case 'ArrowLeft':case 'ArrowRight':event.preventDefault();window.playerCommand('seek',Math.max(0,Math.min(Number.isFinite(video.duration)?video.duration:Infinity,video.currentTime+(event.key==='ArrowLeft'?-5:5))));sync();break;case 'f':case 'F':event.preventDefault();full(!config.fullscreen);break;default:return;}reveal();});
+ // 长按方向键连续快进/快退，松开即恢复；短按仍保留 5 秒微调。
+ const speedToast=get('speed-toast');
+ let holdKey='',holdActive=false,holdTimer=0,rewindTimer=0,holdWasPaused=false;
+ function showSpeedToast(text){if(!speedToast)return;speedToast.textContent=text;speedToast.classList.add('show');}
+ function hideSpeedToast(){if(speedToast)speedToast.classList.remove('show');}
+ function stepSeek(delta){window.playerCommand('seek',Math.max(0,Math.min(Number.isFinite(video.duration)?video.duration:Infinity,video.currentTime+delta)));sync();}
+ function startHoldRight(){
+   if(holdKey!=='ArrowRight'||holdActive)return;
+   holdActive=true;clearTimeout(holdTimer);holdTimer=0;
+   const base=typeof window.playerBaseRate==='function'?window.playerBaseRate():(video.playbackRate||1);
+   const fast=base>=2?4:3;
+   holdWasPaused=video.paused;
+   if(typeof window.playerBoostRate==='function')window.playerBoostRate(fast);else video.playbackRate=fast;
+   if(holdWasPaused){try{void video.play();}catch(_){}}
+   showSpeedToast(fast+'× 快进中 ››');
+ }
+ function startHoldLeft(){
+   if(holdKey!=='ArrowLeft'||holdActive)return;
+   holdActive=true;clearTimeout(holdTimer);holdTimer=0;
+   showSpeedToast('‹‹ 快退中');
+   stepSeek(-1.5);
+   rewindTimer=setInterval(()=>stepSeek(-1.5),120);
+ }
+ function cancelHold(){
+   clearTimeout(holdTimer);holdTimer=0;
+   clearInterval(rewindTimer);rewindTimer=0;
+   const wasRight=holdActive&&holdKey==='ArrowRight';
+   holdKey='';holdActive=false;
+   if(wasRight){
+     if(typeof window.playerBoostRate==='function')window.playerBoostRate(0);
+     if(holdWasPaused){try{video.pause();}catch(_){}}
+   }
+   holdWasPaused=false;
+   hideSpeedToast();
+ }
+ document.addEventListener('keydown',event=>{const target=event.target,tag=target&&target.tagName;if(event.key==='Escape'){event.preventDefault();cancelHold();closeMenu();hideVolumePanel();closeDm();if(config.fullscreen)full(false);else if(config.windowFullscreen)void action('windowFullscreen',false);return;}if(event.altKey||event.ctrlKey||event.metaKey||tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(target&&target.isContentEditable))return;if((event.code==='Space'||event.key===' ')&&tag==='BUTTON')return;switch(event.key){case ' ':case 'Spacebar':event.preventDefault();toggle();break;case 'ArrowRight':event.preventDefault();if(holdKey&&holdKey!=='ArrowRight')cancelHold();if(!holdKey){holdKey='ArrowRight';holdActive=false;if(event.repeat)startHoldRight();else holdTimer=setTimeout(startHoldRight,220);}else if(event.repeat&&!holdActive){startHoldRight();}return;case 'ArrowLeft':event.preventDefault();if(holdKey&&holdKey!=='ArrowLeft')cancelHold();if(!holdKey){holdKey='ArrowLeft';holdActive=false;if(event.repeat)startHoldLeft();else holdTimer=setTimeout(startHoldLeft,220);}else if(event.repeat&&!holdActive){startHoldLeft();}return;case 'f':case 'F':event.preventDefault();full(!config.fullscreen);break;default:return;}reveal();});
+ document.addEventListener('keyup',event=>{if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;if(holdKey!==event.key)return;event.preventDefault();const wasActive=holdActive,dir=event.key==='ArrowLeft'?-5:5;cancelHold();if(!wasActive){stepSeek(dir);reveal();}});
+ window.addEventListener('blur',cancelHold);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelHold();});
  for(const event of ['timeupdate','loadedmetadata','play','pause','ended','ratechange','volumechange','seeked'])video.addEventListener(event,()=>{sync();if(event!=='timeupdate')reveal();});
- window.addEventListener('pagehide',()=>clearTimeout(idleTimer));renderConfig();sync();reveal();
+ window.addEventListener('pagehide',()=>{clearTimeout(idleTimer);cancelHold();});renderConfig();sync();reveal();
 }
 // 弹幕层：按视频时间轴投放，按轨道调度避免重叠；排不下的直接丢弃。
 var danmakuCues=[],danmakuNext=0,danmakuActive=new Map(),danmakuLanes=[],danmakuOn=true,danmakuLayer=document.getElementById('danmaku-layer'),danmakuKick=null;

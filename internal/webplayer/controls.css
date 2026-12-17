@@ -50,7 +50,10 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:
 .volume-toast{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:10px;padding:14px 22px;border-radius:10px;background:rgba(255,255,255,.94);color:#111;font-size:22px;font-weight:600;pointer-events:none;opacity:0;transition:opacity .15s ease;z-index:7}
 .volume-toast.show{opacity:1}
 .volume-toast svg{width:26px;height:26px;fill:#111}
-@media(max-width:660px){.volume-toast{font-size:18px;padding:10px 16px}.volume-toast svg{width:22px;height:22px}}
+/* 按住方向键快进/快退时的顶部胶囊提示。 */
+.speed-toast{position:absolute;left:50%;top:58px;transform:translateX(-50%);padding:7px 15px;border-radius:999px;background:rgba(20,20,24,.82);border:1px solid rgba(255,255,255,.14);color:#fff;font-size:13px;font-weight:600;letter-spacing:.3px;pointer-events:none;opacity:0;transition:opacity .12s ease;z-index:7;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.speed-toast.show{opacity:1}
+@media(max-width:660px){.volume-toast{font-size:18px;padding:10px 16px}.volume-toast svg{width:22px;height:22px}.speed-toast{top:44px;font-size:12px;padding:6px 12px}}
 
 /* WKWebView on macOS: keep the default WebView2 controls on Windows.
    The glass is decorative; control geometry and video/danmaku hit testing stay intact. */
@@ -111,6 +114,12 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:
     -webkit-backdrop-filter: blur(24px) saturate(150%);
     backdrop-filter: blur(24px) saturate(150%);
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.65), 0 12px 36px rgba(0,0,0,.24);
+  }
+  .speed-toast {
+    background: linear-gradient(145deg, rgba(255,255,255,.16), rgba(255,255,255,.04) 55%), rgba(20,23,30,.72);
+    -webkit-backdrop-filter: blur(20px) saturate(150%);
+    backdrop-filter: blur(20px) saturate(150%);
+    border-color: rgba(255,255,255,.22);
   }
   @media (max-width:660px) {
     .bottom-shade::before { inset: 22px 6px 2px; border-radius: 16px; }

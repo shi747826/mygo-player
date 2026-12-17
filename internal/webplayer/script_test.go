@@ -233,7 +233,31 @@ get('quality').emit('mouseleave');
 for(const [id,timer] of [...timers])if(timer.delay===160){timers.delete(id);timer.fn();}
 assert.equal(get('player-menu').hidden,true);
 get('seek').emit('pointerdown');get('seek').value='500';get('seek').emit('input');get('seek').emit('change');assert.equal(video.currentTime,120);
-const key=k=>document.emit('keydown',{key:k,target:document.body});key('ArrowRight');assert.equal(video.currentTime,125);key('ArrowLeft');assert.equal(video.currentTime,120);key(' ');assert.equal(video.paused,false);
+const key=k=>{document.emit('keydown',{key:k,target:document.body});document.emit('keyup',{key:k,target:document.body});};
+key('ArrowRight');assert.equal(video.currentTime,125);key('ArrowLeft');assert.equal(video.currentTime,120);key(' ');assert.equal(video.paused,false);
+// 按住右方向键进入 3× 快进（2× 下进入 4×），松开恢复原倍速且不额外跳 5 秒；上报给宿主的倍速始终保持原倍速。
+window.playerCommand('rate',1);video.emit('ratechange');
+document.emit('keydown',{key:'ArrowRight',target:document.body});
+for(const [id,timer] of [...timers])if(timer.delay===220){timers.delete(id);timer.fn();}
+video.emit('ratechange');
+assert.equal(video.playbackRate,3);assert.equal(get('speed-toast').classes.has('show'),true);assert.equal(get('rate').textContent,'倍速');
+document.emit('keyup',{key:'ArrowRight',target:document.body});
+assert.equal(video.playbackRate,1);assert.equal(video.currentTime,120);assert.equal(get('speed-toast').classes.has('show'),false);
+// 2× 播放时长按右方向键进入 4× 快进，失焦自动恢复 2×。
+window.playerCommand('rate',2);assert.equal(video.playbackRate,2);
+document.emit('keydown',{key:'ArrowRight',target:document.body});
+for(const [id,timer] of [...timers])if(timer.delay===220){timers.delete(id);timer.fn();}
+assert.equal(video.playbackRate,4);
+window.emit('blur');
+assert.equal(video.playbackRate,2);assert.equal(get('speed-toast').classes.has('show'),false);
+window.playerCommand('rate',1);
+// 按住左方向键连续快退，松开即停且不额外回退 5 秒。
+document.emit('keydown',{key:'ArrowLeft',target:document.body});
+for(const [id,timer] of [...timers])if(timer.delay===220){timers.delete(id);timer.fn();}
+assert.equal(video.currentTime,118.5);assert.equal(get('speed-toast').classes.has('show'),true);
+document.emit('keyup',{key:'ArrowLeft',target:document.body});
+assert.equal(video.currentTime,118.5);assert.equal(get('speed-toast').classes.has('show'),false);
+video.currentTime=120;
 // Playback hides the chrome after three seconds, while the fullscreen exit remains available.
 for(const [id,timer] of [...timers])if(timer.delay===3000){timers.delete(id);timer.fn();}
 assert.equal(get('player-ui').classes.has('is-idle'),true);window.playerConfigure(cfg);assert.equal(get('player-ui').classes.has('is-idle'),true);
