@@ -27,9 +27,15 @@ func (m *Manager) InstallFrom(ctx context.Context, input string) (Manifest, erro
 // goroutine. The callback should return promptly and marshal UI updates as needed.
 // Stages contain no credentials or user-supplied URLs. Local installs emit none.
 func (m *Manager) InstallFromWithProgress(ctx context.Context, input string, progress func(string)) (Manifest, error) {
+	return m.InstallFromWithDetailProgress(ctx, input, stageProgressAdapter(progress))
+}
+
+// InstallFromWithDetailProgress reports GitHub stages and byte-level download
+// progress synchronously on the calling goroutine.
+func (m *Manager) InstallFromWithDetailProgress(ctx context.Context, input string, progress func(DownloadProgress)) (Manifest, error) {
 	input = strings.TrimSpace(input)
 	if strings.Contains(input, "://") || strings.HasPrefix(input, "github.com/") {
-		return m.InstallGitHubWithProgress(ctx, input, progress)
+		return m.InstallGitHubWithDetailProgress(ctx, input, progress)
 	}
 	if err := ctx.Err(); err != nil {
 		return Manifest{}, err
@@ -47,7 +53,26 @@ func (m *Manager) InstallGitHub(ctx context.Context, input string) (Manifest, er
 // by InstallFromWithProgress. Stages are github:credentials, github:release,
 // github:download, github:install, and github:complete (only after success).
 func (m *Manager) InstallGitHubWithProgress(ctx context.Context, input string, progress func(string)) (Manifest, error) {
-	return newGitHubInstaller().installWithProgress(ctx, m, input, progress)
+	return m.InstallGitHubWithDetailProgress(ctx, input, stageProgressAdapter(progress))
+}
+
+// InstallGitHubWithDetailProgress is InstallGitHub with stage and byte-level
+// download progress callbacks.
+func (m *Manager) InstallGitHubWithDetailProgress(ctx context.Context, input string, progress func(DownloadProgress)) (Manifest, error) {
+	return newGitHubInstaller().installWithDetailProgress(ctx, m, input, progress)
+}
+
+func stageProgressAdapter(progress func(string)) func(DownloadProgress) {
+	if progress == nil {
+		return nil
+	}
+	lastStage := ""
+	return func(p DownloadProgress) {
+		if p.Stage != "" && p.Stage != lastStage {
+			lastStage = p.Stage
+			progress(p.Stage)
+		}
+	}
 }
 
 type githubLink struct{ owner, repo, tag, asset string }
@@ -110,6 +135,9 @@ type githubInstaller struct {
 	goos, goarch string
 	maxBytes     int64
 	timeout      time.Duration
+	stallTimeout time.Duration
+	cacheDir     string
+	minRangeSize int64
 }
 
 func newGitHubInstaller() githubInstaller {
@@ -237,6 +265,10 @@ func (g githubInstaller) install(ctx context.Context, m *Manager, input string) 
 }
 
 func (g githubInstaller) installWithProgress(ctx context.Context, m *Manager, input string, progress func(string)) (Manifest, error) {
+	return g.installWithDetailProgress(ctx, m, input, stageProgressAdapter(progress))
+}
+
+func (g githubInstaller) installWithDetailProgress(ctx context.Context, m *Manager, input string, progress func(DownloadProgress)) (Manifest, error) {
 	link, err := parseGitHubLink(input)
 	if err != nil {
 		return Manifest{}, err
@@ -246,14 +278,14 @@ func (g githubInstaller) installWithProgress(ctx context.Context, m *Manager, in
 	})
 }
 
-func (g githubInstaller) withPackage(ctx context.Context, link githubLink, preferAsset bool, progress func(string), apply func(context.Context, string) (Manifest, error)) (Manifest, error) {
+func (g githubInstaller) withPackage(ctx context.Context, link githubLink, preferAsset bool, progress func(DownloadProgress), apply func(context.Context, string) (Manifest, error)) (Manifest, error) {
 	var zero Manifest
 	report := func(stage string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if progress != nil {
-			progress(stage)
+			progress(DownloadProgress{Stage: stage})
 		}
 		return ctx.Err()
 	}
@@ -329,33 +361,37 @@ func (g githubInstaller) withPackage(ctx context.Context, link githubLink, prefe
 	if err := report("github:download"); err != nil {
 		return zero, err
 	}
-	resp, err = g.request(ctx, selected.URL, token, "application/octet-stream")
-	if err != nil {
-		return zero, err
-	}
-	defer resp.Body.Close()
-	if resp.ContentLength > g.maxBytes {
-		return zero, errors.New("plugin: GitHub ZIP exceeds 256 MiB size limit")
-	}
 	f, err := os.CreateTemp("", "mygo-github-*.zip")
 	if err != nil {
 		return zero, err
 	}
 	path := f.Name()
+	_ = f.Close()
 	// path is the exact absolute name returned by CreateTemp, owned by this call.
 	defer os.Remove(path)
-	n, err := io.Copy(f, io.LimitReader(resp.Body, g.maxBytes+1))
-	closeErr := f.Close()
+	dlOpts := downloadOptions{
+		cacheDir:     g.cacheDir,
+		cacheKey:     fmt.Sprintf("%s|%s|%d", selected.URL, selected.Name, selected.Size),
+		expectedSize: selected.Size,
+		maxBytes:     g.maxBytes,
+		minRangeSize: g.minRangeSize,
+		stallTimeout: g.stallTimeout,
+		onProgress: func(p DownloadProgress) {
+			if progress != nil && ctx.Err() == nil {
+				progress(p)
+			}
+		},
+	}
+	n, err := g.downloadAssetToFile(ctx, selected.URL, token, path, dlOpts)
 	if err != nil {
 		return zero, fmt.Errorf("plugin: download GitHub ZIP: %w", err)
 	}
-	if closeErr != nil {
-		return zero, closeErr
-	}
 	if n > g.maxBytes {
+		removeResumeFiles(dlOpts)
 		return zero, errors.New("plugin: GitHub ZIP exceeds 256 MiB size limit")
 	}
 	if selected.Size > 0 && n != selected.Size {
+		removeResumeFiles(dlOpts)
 		return zero, errors.New("plugin: GitHub ZIP download size mismatch")
 	}
 	if err = ctx.Err(); err != nil {
@@ -363,6 +399,7 @@ func (g githubInstaller) withPackage(ctx context.Context, link githubLink, prefe
 	}
 	z, err := zip.OpenReader(path)
 	if err != nil {
+		removeResumeFiles(dlOpts)
 		return zero, errors.New("plugin: GitHub asset is not a valid ZIP package")
 	}
 	z.Close()
@@ -373,7 +410,7 @@ func (g githubInstaller) withPackage(ctx context.Context, link githubLink, prefe
 	if err == nil && progress != nil {
 		// Installation has committed: completion must still be reported if the
 		// caller cancels immediately after the last pre-install check.
-		progress("github:complete")
+		progress(DownloadProgress{Stage: "github:complete"})
 	}
 	return manifest, err
 }

@@ -62,6 +62,37 @@ jobs:
         run: |
           printf 'MYGO_PLAYER_OUTPUT_DIR=%s\n' "$RUNNER_TEMP/desktop-release" >> "$GITHUB_ENV"
           bash .github/scripts/prepare-release-dependencies.sh "$PLATFORM" "$RUNNER_TEMP/release-dependencies"
+      - name: Fetch previous release archives for delta updates
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev_dir="$RUNNER_TEMP/prev-updates"
+          mkdir -p "$prev_dir"
+          current_tag="$GITHUB_REF_NAME"
+          prev_specs=""
+          tags=$(gh release list --limit 10 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' 2>/dev/null || true)
+          count=0
+          for tag in $tags; do
+            if [[ "$tag" == "$current_tag" ]]; then
+              continue
+            fi
+            ver="${tag#v}"
+            dest="$prev_dir/update-${PLATFORM}-${ver}.tar.gz"
+            if gh release download "$tag" --pattern "update-${PLATFORM}.tar.gz" --output "$dest" 2>/dev/null && [[ -s "$dest" ]]; then
+              if [[ -n "$prev_specs" ]]; then
+                prev_specs="${prev_specs};${ver}=${dest}"
+              else
+                prev_specs="${ver}=${dest}"
+              fi
+              count=$((count + 1))
+              if [[ "$count" -ge 3 ]]; then
+                break
+              fi
+            fi
+          done
+          printf 'MYGO_PLAYER_UPDATE_PREVIOUS=%s\n' "$prev_specs" >> "$GITHUB_ENV"
       - name: Build Apple Silicon application and update
         if: matrix.platform == 'darwin-arm64'
         env:
@@ -140,6 +171,11 @@ jobs:
             update-darwin-arm64.json update-darwin-arm64.tar.gz
             update-windows-amd64.json update-windows-amd64.tar.gz
           )
+          shopt -s nullglob
+          for delta in update-darwin-arm64-from-*.delta update-windows-amd64-from-*.delta; do
+            assets+=("$delta")
+          done
+          shopt -u nullglob
           sha256sum -- "${assets[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then

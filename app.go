@@ -34,8 +34,18 @@ type app struct {
 	pluginPath                                string
 	pluginUpdateID, pluginUpdateLink          string
 	pluginUpdating                            bool
+	pluginUpdatingID                          string
+	pluginProgressStage                       string
+	pluginDownloadedBytes                     int64
+	pluginTotalBytes                          int64
+	pluginSpeedBytes                          float64
+	pluginErrStage                            string
+	pluginFailedAction                        func()
 	pluginBusy                                bool
 	showPluginInstall                         bool
+	showProxySettings                         bool
+	manualProxy                               string
+	proxyInput                                string
 	pluginInstallCancel                       context.CancelFunc
 	accShelfCancel                            context.CancelFunc
 	hgSortSel                                 int

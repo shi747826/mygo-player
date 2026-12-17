@@ -55,6 +55,8 @@ func main() {
 	}
 	app := newApp(client, nil)
 	app.dataDir = *dir
+	prefs := loadPreferences(*dir)
+	plugins.SetManualProxy(prefs.Proxy)
 	pm, err := plugins.LoadManager(*dir)
 	if err != nil {
 		log.Fatal(err)
@@ -86,7 +88,7 @@ func main() {
 		log.Fatal(err)
 	}
 	app.refreshStore()
-	app.applyPreferences(loadPreferences(*dir))
+	app.applyPreferences(prefs)
 	app.smoke = *smoke
 	app.smokeNext = *smokeNext
 	mygo.App.WhenReady(func() {

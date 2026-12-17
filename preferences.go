@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"mygo-player/internal/plugins"
 )
 
 // preferences 保存播放器里由用户调过的选项，下次打开应用时恢复，
@@ -24,6 +26,8 @@ type preferences struct {
 	DanmakuOpacity  int     `json:"danmakuOpacity"`
 	// Quality 只在用户主动选过画质后保存；留空表示跟随每个片源自动选最高档。
 	Quality string `json:"quality"`
+	// Proxy 可选手动代理地址（如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080），留空表示跟随系统代理。
+	Proxy string `json:"proxy,omitempty"`
 }
 
 func defaultPreferences() preferences {
@@ -70,6 +74,9 @@ func (p preferences) sanitized() preferences {
 	if q, ok := cleanQuality(p.Quality); ok {
 		out.Quality = q
 	}
+	if proxy := plugins.ParseManualProxy(p.Proxy); proxy != "" {
+		out.Proxy = proxy
+	}
 	return out
 }
 
@@ -86,6 +93,7 @@ type preferencesDoc struct {
 	DanmakuSpeed    *string  `json:"danmakuSpeed"`
 	DanmakuOpacity  *int     `json:"danmakuOpacity"`
 	Quality         *string  `json:"quality"`
+	Proxy           *string  `json:"proxy"`
 }
 
 func decodePreferences(data []byte) (preferences, error) {
@@ -123,6 +131,9 @@ func decodePreferences(data []byte) (preferences, error) {
 	}
 	if doc.Quality != nil {
 		p.Quality = *doc.Quality
+	}
+	if doc.Proxy != nil {
+		p.Proxy = *doc.Proxy
 	}
 	return p, nil
 }
@@ -198,6 +209,7 @@ func (a *app) currentPreferences() preferences {
 		DanmakuEnabled: a.danmakuVisible, DanmakuPosition: a.danmakuPosition,
 		DanmakuSize: a.danmakuSize, DanmakuSpeed: a.danmakuSpeed, DanmakuOpacity: a.danmakuOpacity,
 		Quality: quality,
+		Proxy:   a.manualProxy,
 	}.sanitized()
 }
 
@@ -212,6 +224,9 @@ func (a *app) applyPreferences(p preferences) {
 		a.quality = p.Quality
 		a.qualityChosen = true
 	}
+	a.manualProxy = p.Proxy
+	a.proxyInput = p.Proxy
+	plugins.SetManualProxy(p.Proxy)
 	a.prefsMu.Lock()
 	a.prefsSaved = p
 	a.prefsQueued = p

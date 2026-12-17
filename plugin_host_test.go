@@ -7,6 +7,7 @@ import (
 	"mygo-player/pluginapi"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -233,6 +234,82 @@ func TestTopRightPlayerUpdateFlow(t *testing.T) {
 	tt = ui.NewTester(a.view, 1280, 820)
 	if !tt.HasText("更新已准备就绪") || !tt.HasText("重启更新") {
 		t.Fatalf("expected restart modal at 100%%: %v", tt.Texts())
+	}
+}
+
+func TestPluginPagePlayerUpdateGuardAndInlineProgress(t *testing.T) {
+	cl, err := catalog.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(cl, nil)
+	defer a.cancel()
+	const id = "demo-source"
+	attachUITestPlugin(t, a, plugins.Manifest{ID: id, Name: "测试插件", Version: "1.0.0", Capabilities: []string{"detail", "resolve"}})
+	a.page = "插件"
+	a.pluginReleases.available = map[string]plugins.ReleaseInfo{
+		id: {Tag: "v2.0.0", Version: "2.0.0"},
+	}
+
+	// While player update is busy, show fixed banner and do not silently swallow clicks.
+	a.playerUpdate.busy = true
+	a.playerUpdate.progress = 42
+	tt := ui.NewTester(a.view, 1280, 820)
+	if !tt.HasText("主程序正在更新（42%），请等待完成后再更新插件") {
+		t.Fatalf("expected fixed player-update banner, got: %v", tt.Texts())
+	}
+	a.updatePlugin(id, "")
+	if a.pluginBusy || !strings.Contains(a.pluginMessage, "主程序正在更新") {
+		t.Fatalf("expected explicit message when player update is busy, got busy=%v msg=%q", a.pluginBusy, a.pluginMessage)
+	}
+
+	// While plugin update is in progress, show inline progress + inline cancel.
+	a.playerUpdate.busy = false
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	a.pluginBusy = true
+	a.pluginUpdating = true
+	a.pluginUpdatingID = id
+	a.pluginProgressStage = "github:download"
+	a.pluginDownloadedBytes = 2936012 // ~2.8 MB
+	a.pluginTotalBytes = 7130316      // ~6.8 MB
+	a.pluginSpeedBytes = 1258291      // ~1.2 MB/s
+	a.pluginInstallCancel = cancel
+	a.pluginMessage = formatPluginProgressMessage(plugins.DownloadProgress{
+		Stage:            "github:download",
+		DownloadedBytes:  a.pluginDownloadedBytes,
+		TotalBytes:       a.pluginTotalBytes,
+		SpeedBytesPerSec: a.pluginSpeedBytes,
+	}, true)
+	tt = ui.NewTester(a.view, 1280, 820)
+	if !tt.HasText("下载 41% (2.8 MB/6.8 MB · 1.2 MB/s)") {
+		t.Fatalf("expected inline progress text, got: %v", tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("expected inline cancel button: %v", err)
+	}
+	if ctx.Err() != context.Canceled {
+		t.Fatal("inline cancel button did not cancel context")
+	}
+
+	// On failure, fixed top banner displays retry action.
+	retried := false
+	a.pluginBusy = false
+	a.pluginUpdating = false
+	a.pluginUpdatingID = ""
+	a.pluginInstallCancel = nil
+	a.pluginErrStage = "下载插件安装包"
+	a.pluginMessage = "下载插件安装包失败：下载停滞超时"
+	a.pluginFailedAction = func() { retried = true }
+	tt = ui.NewTester(a.view, 1280, 820)
+	if !tt.HasText("下载插件安装包失败：下载停滞超时") {
+		t.Fatalf("expected error banner, got: %v", tt.Texts())
+	}
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("expected retry button: %v", err)
+	}
+	if !retried {
+		t.Fatal("retry button did not invoke retry action")
 	}
 }
 

@@ -64,12 +64,22 @@ func (m *Manager) UpdateFrom(ctx context.Context, id, input string) (Manifest, e
 }
 
 func (m *Manager) UpdateFromWithProgress(ctx context.Context, id, input string, progress func(string)) (Manifest, error) {
+	return m.UpdateFromWithDetailProgress(ctx, id, input, stageProgressAdapter(progress))
+}
+
+func (m *Manager) UpdateFromWithDetailProgress(ctx context.Context, id, input string, progress func(DownloadProgress)) (Manifest, error) {
 	return newGitHubInstaller().updateWithOptions(ctx, m, id, input, false, progress)
 }
 
 // InstallVersionWithProgress installs a specific GitHub release tag for an
 // already-installed plugin, allowing rollbacks to historical versions.
 func (m *Manager) InstallVersionWithProgress(ctx context.Context, id, tag string, progress func(string)) (Manifest, error) {
+	return m.InstallVersionWithDetailProgress(ctx, id, tag, stageProgressAdapter(progress))
+}
+
+// InstallVersionWithDetailProgress installs a specific GitHub release tag with
+// stage and byte-level download progress callbacks.
+func (m *Manager) InstallVersionWithDetailProgress(ctx context.Context, id, tag string, progress func(DownloadProgress)) (Manifest, error) {
 	tag = strings.TrimSpace(tag)
 	if tag == "" {
 		return Manifest{}, errors.New("plugin: release tag is required")
@@ -89,10 +99,10 @@ func (m *Manager) InstallVersionWithProgress(ctx context.Context, id, tag string
 }
 
 func (g githubInstaller) update(ctx context.Context, m *Manager, id, input string, progress func(string)) (Manifest, error) {
-	return g.updateWithOptions(ctx, m, id, input, false, progress)
+	return g.updateWithOptions(ctx, m, id, input, false, stageProgressAdapter(progress))
 }
 
-func (g githubInstaller) updateWithOptions(ctx context.Context, m *Manager, id, input string, allowDowngrade bool, progress func(string)) (Manifest, error) {
+func (g githubInstaller) updateWithOptions(ctx context.Context, m *Manager, id, input string, allowDowngrade bool, progress func(DownloadProgress)) (Manifest, error) {
 	m.mu.Lock()
 	_, installed := m.manifests[id]
 	source := m.updateSourceLocked(id)

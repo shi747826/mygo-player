@@ -28,5 +28,8 @@ func proxyEnvFor(proxy *url.URL, lookup func(string) string) []string {
 // proxy setting; without these variables they bypass a proxy the user has
 // enabled for every other application.
 func pluginProxyEnv() []string {
+	if mp := getManualProxy(); mp != nil {
+		return proxyEnvFor(mp, os.Getenv)
+	}
 	return proxyEnvFor(windowsSystemProxy(context.Background()), os.Getenv)
 }

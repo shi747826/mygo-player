@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -42,6 +43,36 @@ func newGitHubHTTPClient() *http.Client {
 	return &http.Client{Transport: transport}
 }
 
+var manualProxy atomic.Pointer[url.URL]
+
+// SetManualProxy configures an optional user-specified proxy URL that takes
+// precedence over system auto-detection. Pass "" to clear it.
+// Returns the normalized proxy string, or "" if empty/invalid.
+func SetManualProxy(raw string) string {
+	u, normalized := parseManualProxy(raw)
+	if u == nil {
+		manualProxy.Store(nil)
+		return ""
+	}
+	manualProxy.Store(u)
+	return normalized
+}
+
+// ParseManualProxy validates and normalizes a proxy string without mutating global state.
+func ParseManualProxy(raw string) string {
+	_, normalized := parseManualProxy(raw)
+	return normalized
+}
+
+func getManualProxy() *url.URL {
+	u := manualProxy.Load()
+	if u == nil {
+		return nil
+	}
+	c := *u
+	return &c
+}
+
 var githubProxyCache struct {
 	sync.Mutex
 	at     time.Time
@@ -54,9 +85,16 @@ func githubProxy(req *http.Request) (*url.URL, error) {
 	if strings.EqualFold(host, "localhost") || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified())) {
 		return nil, nil
 	}
+	env := httpproxy.FromEnvironment()
+	// Manual proxy configured in player preferences takes precedence over
+	// system auto-detection, while still respecting NO_PROXY.
+	if mp := getManualProxy(); mp != nil {
+		check := env
+		check.HTTPProxy, check.HTTPSProxy = mp.String(), mp.String()
+		return check.ProxyFunc()(req.URL)
+	}
 	// Read the environment per request instead of using ProxyFromEnvironment's
 	// process-wide snapshot. Explicit shell configuration remains authoritative.
-	env := httpproxy.FromEnvironment()
 	if (req.URL.Scheme == "https" && env.HTTPSProxy != "") || (req.URL.Scheme == "http" && env.HTTPProxy != "") {
 		return env.ProxyFunc()(req.URL)
 	}
@@ -68,8 +106,8 @@ func githubProxy(req *http.Request) (*url.URL, error) {
 	if runtime.GOOS == "darwin" {
 		return githubMacProxy(req.URL.Scheme, githubSystemProxyValues(req.Context())), nil
 	}
-	if runtime.GOOS == "windows" && req.URL.Scheme == "https" {
-		return windowsSystemProxy(req.Context()), nil
+	if runtime.GOOS == "windows" {
+		return windowsSystemProxyForURL(req.Context(), req.URL), nil
 	}
 	return nil, nil
 }
