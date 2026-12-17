@@ -22,7 +22,7 @@ jobs:
       matrix:
         include:
           - platform: darwin-arm64
-            runner: macos-15
+            runner: [self-hosted, macOS, ARM64, mygo-player-mac]
           - platform: windows-amd64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
@@ -60,6 +60,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
+          rm -rf "$RUNNER_TEMP/desktop-release" "$RUNNER_TEMP/release-dependencies"
           printf 'MYGO_PLAYER_OUTPUT_DIR=%s\n' "$RUNNER_TEMP/desktop-release" >> "$GITHUB_ENV"
           bash .github/scripts/prepare-release-dependencies.sh "$PLATFORM" "$RUNNER_TEMP/release-dependencies"
       - name: Fetch previous release archives for delta updates
@@ -69,6 +70,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           prev_dir="$RUNNER_TEMP/prev-updates"
+          rm -rf "$prev_dir"
           mkdir -p "$prev_dir"
           current_tag="$GITHUB_REF_NAME"
           prev_specs=""
@@ -125,6 +127,7 @@ jobs:
           cd "$MYGO_PLAYER_OUTPUT_DIR"
           if [[ "$PLATFORM" == darwin-arm64 ]]; then
             archive="mygo-player-$version-macos-arm64.zip"
+            rm -rf "$RUNNER_TEMP/verify-release"
             ditto -x -k "$archive" "$RUNNER_TEMP/verify-release"
             app="$RUNNER_TEMP/verify-release/MyGo Player.app"
             codesign --verify --deep --strict "$app"
