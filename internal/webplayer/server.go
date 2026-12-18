@@ -382,7 +382,7 @@ window.playerCommand=(command,value)=>{switch(command){case 'play':wantPlay=true
 window.playerBeginSwitch=()=>{if(switching)return true;switching=true;boostRate=0;playToken+=1;if(hls)try{hls.stopLoad();}catch(_){}if(!video.muted){silenced=true;resumeVolume=video.volume;video.muted=true;}try{video.pause();}catch(_){}report();return true;};
 // latest-wins：连续换源只有最后一次生效，前一次由 load() 打断，不再创建第二个
 // video 元素，因此同一时刻最多只有一路音频。
-window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;boostRate=0;loadFailure=false;loadErrorCode=0;loadErrorDetail='';playToken+=1;switching=false;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
+window.playerLoad=(url,start)=>{if(typeof url!=='string'||!/^https?:\/\//.test(url))return false;generation+=1;boostRate=0;loadFailure=false;loadErrorCode=0;loadErrorDetail='';playToken+=1;pendingStart=Number.isFinite(start)&&start>0?start:0;pendingSeek=pendingStart>0;try{video.pause();}catch(_){}switching=false;loadMedia(url);restoreSound();if(wantPlay)void play();report();return true;};
 applyRate();loadMedia(source);report();const timer=setInterval(report,500);window.addEventListener('pagehide',()=>{clearInterval(timer);destroyHls();video.pause();});
 ` + controlsJS + `
 })();</script></body></html>`

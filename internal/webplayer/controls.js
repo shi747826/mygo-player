@@ -12,11 +12,14 @@ if(ui&&typeof ui.addEventListener==='function'){
  let dmPanelHovered=false;
  const icons={window:'M3 3h18a2 2 0 012 2v14a2 2 0 01-2 2H3a2 2 0 01-2-2V5a2 2 0 012-2zm0 5v11h18V8z',windowExit:'M3 3h18v18H3zm2 2v14h14V5zm2 4h10v8H7z',pip:'M3 5h18a2 2 0 012 2v10a2 2 0 01-2 2h-7v-2h7V7H3v4H1V7a2 2 0 012-2zm-1 7h8a2 2 0 012 2v5a2 2 0 01-2 2H2a2 2 0 01-2-2v-5a2 2 0 012-2z',play:'M8 5v14l11-7z',pause:'M6 5h4v14H6zm8 0h4v14h-4z',previous:'M5 5h2v14H5zm14 0v14L8 12z',next:'M17 5h2v14h-2zM5 5l11 7-11 7z',volume:'M3 9v6h4l5 4V5L7 9zm12-1v8a5 5 0 000-8zm0-5v2a8 8 0 010 14v2a10 10 0 000-18z',mute:'M3 9v6h4l5 4V5L7 9zm12-1 3 3 3-3 1 1-3 3 3 3-1 1-3-3-3 3-1-1 3-3-3-3z',fullscreen:'M3 3h7v2H5v5H3zm11 0h7v7h-2V5h-5zM3 14h2v5h5v2H3zm16 0h2v7h-7v-2h5z',exit:'M8 3h2v7H3V8h5zm6 0h2v5h5v2h-7zM3 14h7v7H8v-5H3zm11 0h7v2h-5v5h-2z',settings:'M10 2h4l1 3 3 1 3-1 2 4-2 2v3l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-3L1 9l2-4 3 1 3-1zm2 6a4 4 0 100 8 4 4 0 000-8z',heart:'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35zm0-2.7C16.14 14.9 19.5 11.9 19.5 8.5c0-2-1.5-3.5-3.5-3.5-1.54 0-3.04.99-3.57 2.36h-.87C11.04 5.99 9.54 5 8 5 6 5 4.5 6.5 4.5 8.5c0 3.4 3.36 6.4 7.5 10.15z',heartFill:'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'};
  function icon(id,name){const button=get(id);while(button.firstChild)button.removeChild(button.firstChild);const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');path.setAttribute('d',icons[name]);svg.appendChild(path);button.appendChild(svg);}
- let idleTimer=0,opened='',dragging=false,lastVolume=1;
+ let idle=false,idleTimer=0,silentSwitch=false,silentSwitchTimer=0,opened='',dragging=false,lastVolume=1;
  const menuButtons=['quality','episode','rate','volume-button','settings'];
  const hoverMenus=['quality','episode','rate','settings'];
  function anyPanelOpen(){return !!opened||(volumePanel&&!volumePanel.hidden)||(dmPanel&&!dmPanel.hidden);}
- function reveal(){ui.classList.remove('is-idle');document.body.classList.remove('player-idle');clearTimeout(idleTimer);if(!video.paused&&!anyPanelOpen()&&!dragging)idleTimer=setTimeout(()=>{ui.classList.add('is-idle');document.body.classList.add('player-idle');},3000);}
+ function clearSilentSwitch(){silentSwitch=false;clearTimeout(silentSwitchTimer);silentSwitchTimer=0;}
+ function beginSilentSwitch(){silentSwitch=true;clearTimeout(silentSwitchTimer);silentSwitchTimer=setTimeout(clearSilentSwitch,30000);}
+ function scheduleIdle(){clearTimeout(idleTimer);idleTimer=0;if(!idle&&!video.paused&&!anyPanelOpen()&&!dragging)idleTimer=setTimeout(()=>{idle=true;ui.classList.add('is-idle');document.body.classList.add('player-idle');idleTimer=0;},3000);}
+ function reveal(){clearSilentSwitch();idle=false;ui.classList.remove('is-idle');document.body.classList.remove('player-idle');scheduleIdle();}
  async function action(name,value=''){reveal();try{const response=await fetch(endpoint.replace('/state?','/action?'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,value:String(value)}),cache:'no-store'});if(!response.ok)hint.textContent='操作未完成，请重试';}catch(_){hint.textContent='播放器连接中断，请重试';}}
  function closeMenu(){opened='';menu.hidden=true;for(const id of menuButtons)get(id).setAttribute('aria-expanded','false');reveal();}
  function toggle(){window.playerCommand(video.paused?'play':'pause',0);reveal();}
@@ -153,7 +156,7 @@ if(ui&&typeof ui.addEventListener==='function'){
  // 点面板外收起，但不要吃掉视频的单击手势。
  if(typeof document.addEventListener==='function'&&dmPanel&&dmButton)document.addEventListener('pointerdown',event=>{if(dmPanel.hidden)return;if(dmPanel.contains(event.target)||dmButton.contains(event.target))return;closeDm();},true);
  applyDanmaku();
- renderConfig=()=>{get('player-heading').hidden=config.windowFullscreen&&!config.fullscreen;if(ui.classList){if(config.portrait)ui.classList.add('is-portrait');else ui.classList.remove('is-portrait');}const exitPortraitBtn=get('exit-portrait');if(exitPortraitBtn)exitPortraitBtn.hidden=!config.portrait;get('player-title').textContent=config.title;get('episode-label').textContent=config.episode>0?'第 '+config.episode+' 集':'';get('quality').textContent=config.quality||'画质';get('previous').disabled=!config.canPrevious;get('next').disabled=!config.canNext;const favBtn=get('favorite-button');if(favBtn){favBtn.setAttribute('aria-pressed',String(!!config.favorited));favBtn.setAttribute('aria-label',config.favorited?'取消收藏':'收藏');favBtn.setAttribute('title',config.favorited?'已收藏（点击取消）':'收藏');icon('favorite-button',config.favorited?'heartFill':'heart');}get('fullscreen').setAttribute('aria-label',config.fullscreen?'退出全屏':'全屏');icon('fullscreen',config.fullscreen?'exit':'fullscreen');get('window-fullscreen').disabled=config.fullscreen;get('window-fullscreen').setAttribute('aria-label',config.windowFullscreen?'退出窗口全屏':'窗口全屏');get('window-fullscreen').setAttribute('title',config.windowFullscreen?'退出窗口全屏（Esc）':'窗口全屏');icon('window-fullscreen',config.windowFullscreen?'windowExit':'window');applyDanmaku();if(opened)drawMenu();reveal();};
+ renderConfig=()=>{get('player-heading').hidden=config.windowFullscreen&&!config.fullscreen;if(ui.classList){if(config.portrait)ui.classList.add('is-portrait');else ui.classList.remove('is-portrait');}const exitPortraitBtn=get('exit-portrait');if(exitPortraitBtn)exitPortraitBtn.hidden=!config.portrait;get('player-title').textContent=config.title;get('episode-label').textContent=config.episode>0?'第 '+config.episode+' 集':'';get('quality').textContent=config.quality||'画质';get('previous').disabled=!config.canPrevious;get('next').disabled=!config.canNext;const favBtn=get('favorite-button');if(favBtn){favBtn.setAttribute('aria-pressed',String(!!config.favorited));favBtn.setAttribute('aria-label',config.favorited?'取消收藏':'收藏');favBtn.setAttribute('title',config.favorited?'已收藏（点击取消）':'收藏');icon('favorite-button',config.favorited?'heartFill':'heart');}get('fullscreen').setAttribute('aria-label',config.fullscreen?'退出全屏':'全屏');icon('fullscreen',config.fullscreen?'exit':'fullscreen');get('window-fullscreen').disabled=config.fullscreen;get('window-fullscreen').setAttribute('aria-label',config.windowFullscreen?'退出窗口全屏':'窗口全屏');get('window-fullscreen').setAttribute('title',config.windowFullscreen?'退出窗口全屏（Esc）':'窗口全屏');icon('window-fullscreen',config.windowFullscreen?'windowExit':'window');applyDanmaku();if(opened)drawMenu();scheduleIdle();};
  icon('previous','previous');icon('next','next');icon('settings','settings');
  if(get('favorite-button'))get('favorite-button').addEventListener('click',()=>{config.favorited=!config.favorited;renderConfig();void action('favorite',config.favorited?'true':'false');});
  if(get('exit-portrait'))get('exit-portrait').addEventListener('click',()=>void action('portrait',false));
@@ -216,8 +219,35 @@ if(ui&&typeof ui.addEventListener==='function'){
  document.addEventListener('keyup',event=>{if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;if(holdKey!==event.key)return;event.preventDefault();const wasActive=holdActive,dir=event.key==='ArrowLeft'?-5:5;cancelHold();if(!wasActive){stepSeek(dir);reveal();}});
  window.addEventListener('blur',cancelHold);
  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelHold();});
- for(const event of ['timeupdate','loadedmetadata','play','pause','ended','ratechange','volumechange','seeked'])video.addEventListener(event,()=>{sync();if(event!=='timeupdate')reveal();});
- window.addEventListener('pagehide',()=>{clearTimeout(idleTimer);cancelHold();});renderConfig();sync();reveal();
+ for(const event of ['timeupdate','loadedmetadata','play','pause','ended','ratechange','volumechange','seeked'])video.addEventListener(event,()=>{
+  sync();
+  if(event==='timeupdate')return;
+  if(event==='ended'){
+   if(config.autoplay&&config.canNext){
+    if(idle)beginSilentSwitch();
+    else scheduleIdle();
+   }else{
+    reveal();
+   }
+   return;
+  }
+  if(event==='pause'){
+   if(switching||silentSwitch||(video.ended&&config.autoplay&&config.canNext)){
+    if(!idle)scheduleIdle();
+   }else{
+    reveal();
+   }
+   return;
+  }
+  if(event==='play'){
+   if(!switching)clearSilentSwitch();
+   if(!idle)scheduleIdle();
+   return;
+  }
+  if(!idle)scheduleIdle();
+ });
+ video.addEventListener('error',()=>{if(video.error&&video.error.code>1)clearSilentSwitch();});
+ window.addEventListener('pagehide',()=>{clearTimeout(idleTimer);clearSilentSwitch();cancelHold();});renderConfig();sync();reveal();
 }
 // 弹幕层：按视频时间轴投放，按轨道调度避免重叠；排不下的直接丢弃。
 var danmakuCues=[],danmakuNext=0,danmakuActive=new Map(),danmakuLanes=[],danmakuOn=true,danmakuLayer=document.getElementById('danmaku-layer'),danmakuKick=null;

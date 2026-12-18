@@ -67,6 +67,21 @@ func TestPlayerHLSFallbackScript(t *testing.T) {
 	}
 }
 
+func TestPlayerSilentAutoplaySwitchScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is only needed for browser-script regression checks")
+	}
+	html := playerHTML("https://example.invalid/ep4.mp4", "/state?token=fixture")
+	script := strings.Split(strings.Split(html, "<script>")[1], "</script>")[0]
+	input, _ := json.Marshal(map[string]string{"script": script})
+	cmd := exec.Command(node, "-e", silentAutoplayHarness)
+	cmd.Stdin = strings.NewReader(string(input))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("silent autoplay switch regression: %v\n%s", err, out)
+	}
+}
+
 const lifecycleHarness = `
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
@@ -173,6 +188,7 @@ class Element {
  contains(el){return el===this||this.children.some(x=>x.contains(el));}
 }
 const els={};const get=id=>els[id]??=(new Element());
+get('player-menu').hidden=true;get('volume-panel').hidden=true;get('danmaku-panel').hidden=true;
 const video=get('video');Object.assign(video,{currentTime:0,duration:240,readyState:4,error:null,paused:true,ended:false,muted:false,volume:1,playbackRate:1,load(){},play(){this.paused=false;this.emit('play');return Promise.resolve()},pause(){this.paused=true;this.emit('pause')}});
 const document=new Element();document.documentElement={clientWidth:900};document.body=new Element();document.getElementById=get;document.createElement=tag=>new Element(tag.toUpperCase());document.createElementNS=(_,tag)=>new Element(tag);
 // 弹幕设置面板的按钮不是单个 id，模拟 querySelectorAll 以便验证交互。
@@ -437,4 +453,118 @@ function run(canPlayHls,userAgent=''){
   assert.equal(winMaybe.instances.length,1);
   console.log('hls.js fallback, proxy xhrSetup, switch cleanup, recovery and native bypass verified');
 })().catch(error=>{console.error(error);process.exitCode=1});
+`
+
+const silentAutoplayHarness = `
+const vm=require('node:vm'),assert=require('node:assert/strict');
+const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+class Element {
+ constructor(tag='DIV'){this.tagName=tag;this.listeners={};this.children=[];this.attrs={};this.hidden=false;this.value='0';this.textContent='';this.style={setProperty:(k,v)=>this.attrs[k]=v};this.dataset={};this.classes=new Set();this.classList={add:x=>this.classes.add(x),remove:x=>this.classes.delete(x),toggle:(x,on)=>on?this.classes.add(x):this.classes.delete(x),contains:x=>this.classes.has(x)};}
+ addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);}
+ emit(name,extra={}){const event={target:this,preventDefault(){this.prevented=true},...extra};for(const fn of this.listeners[name]||[])fn(event);return event;}
+ appendChild(el){this.children.push(el);return el;}
+ get firstChild(){return this.children[0]||null;}
+ removeChild(el){const i=this.children.indexOf(el);if(i>=0)this.children.splice(i,1);}
+ replaceChildren(){this.children=[];}
+ remove(){}
+ setAttribute(k,v){this.attrs[k]=v;}
+ getBoundingClientRect(){return this.rect||{left:0,top:0,width:0,height:0};}
+ get offsetWidth(){return (this.rect&&this.rect.width)||0;}
+ scrollIntoView(opts){this.scrolledTo=opts;}
+ contains(el){return el===this||this.children.some(x=>x.contains(el));}
+}
+const els={};const get=id=>els[id]??=(new Element());
+get('player-menu').hidden=true;get('volume-panel').hidden=true;get('danmaku-panel').hidden=true;
+const video=get('video');
+Object.assign(video,{
+ currentTime:0,duration:120,readyState:4,error:null,paused:true,ended:false,muted:false,volume:1,playbackRate:1,defaultPlaybackRate:1,
+ load(){this.ended=false;this.playbackRate=this.defaultPlaybackRate;},
+ play(){this.paused=false;this.ended=false;this.emit('play');return Promise.resolve();},
+ pause(){this.paused=true;this.emit('pause');}
+});
+const document=new Element();document.documentElement={clientWidth:900};document.body=new Element();document.getElementById=get;document.createElement=tag=>new Element(tag.toUpperCase());document.createElementNS=(_,tag)=>new Element(tag);document.querySelectorAll=()=>[];
+const window=new Element(),timers=new Map();let timerID=0;
+vm.runInNewContext(script,{
+ document,window,
+ fetch:()=>Promise.resolve({ok:true}),
+ setInterval:()=>1,clearInterval(){},
+ setTimeout:(fn,delay)=>{timers.set(++timerID,{fn,delay});return timerID;},
+ clearTimeout:id=>timers.delete(id),
+ console
+});
+const ui=get('player-ui');
+const isIdle=()=>ui.classes.has('is-idle')&&document.body.classes.has('player-idle');
+const fireIdleTimers=()=>{for(const [id,t] of [...timers])if(t.delay===3000){timers.delete(id);t.fn();}};
+const enterIdle=()=>{
+ if(video.paused)window.playerCommand('play',0);
+ fireIdleTimers();
+ assert.equal(isIdle(),true,'expected player controls to enter idle state');
+};
+
+// 1) 控制栏隐藏态下，自动连播切集全流程均不弹出控制栏/进度条。
+window.playerConfigure({
+ title:'测试短剧',episode:4,episodes:[{id:'ep-4',number:4},{id:'ep-5',number:5},{id:'ep-6',number:6}],
+ currentEpisode:'ep-4',qualities:['1080P'],quality:'1080P',autoplay:true,canPrevious:true,canNext:true
+});
+enterIdle();
+
+video.currentTime=120;video.ended=true;video.emit('ended');
+assert.equal(isIdle(),true,'autoplay ended must keep controls hidden');
+window.playerBeginSwitch();
+video.emit('volumechange');
+assert.equal(isIdle(),true,'playerBeginSwitch mute/pause must keep controls hidden');
+window.playerConfigure({episode:5,currentEpisode:'ep-5',canPrevious:true,canNext:true});
+assert.equal(get('episode-label').textContent,'第 5 集');
+assert.equal(isIdle(),true,'playerConfigure during autoplay switch must keep controls hidden');
+window.playerLoad('https://example.invalid/ep5.mp4',0);
+assert.equal(isIdle(),true,'playerLoad during autoplay switch must keep controls hidden');
+video.currentTime=0;video.emit('loadedmetadata');
+assert.equal(isIdle(),true,'loadedmetadata during autoplay switch must keep controls hidden');
+video.emit('play');
+assert.equal(isIdle(),true,'play during autoplay switch must keep controls hidden');
+video.emit('volumechange');
+assert.equal(isIdle(),true,'volumechange after autoplay switch must keep controls hidden');
+video.emit('ratechange');
+assert.equal(isIdle(),true,'ratechange after autoplay switch must keep controls hidden');
+video.emit('seeked');
+assert.equal(isIdle(),true,'seeked after autoplay switch must keep controls hidden');
+
+// 2) 切集完成后，非切集状态下的正常暂停和用户交互仍正常弹出控制栏。
+video.pause();
+assert.equal(isIdle(),false,'normal pause after switch must reveal controls');
+enterIdle();
+document.emit('pointermove');
+assert.equal(isIdle(),false,'pointermove must reveal controls');
+
+// 3) 非自动连播 ended（autoplay=false 或最后一集 canNext=false）正常弹出控制栏。
+window.playerConfigure({autoplay:false,canNext:true});
+enterIdle();
+video.ended=true;video.emit('ended');
+assert.equal(isIdle(),false,'ended with autoplay=false must reveal controls');
+
+window.playerConfigure({autoplay:true,canNext:false});
+enterIdle();
+video.ended=true;video.emit('ended');
+assert.equal(isIdle(),false,'ended on last episode (canNext=false) must reveal controls');
+
+// 4) 切集前控制栏已可见时，切集后保持自然 3 秒自动隐藏节奏。
+window.playerConfigure({autoplay:true,canNext:true,episode:5,currentEpisode:'ep-5'});
+video.ended=false;
+window.playerCommand('play',0);
+document.emit('pointermove');
+assert.equal(isIdle(),false,'controls should be visible before switch');
+video.ended=true;video.emit('ended');
+assert.equal(isIdle(),false,'visible controls should stay visible on ended');
+window.playerBeginSwitch();
+assert.equal(isIdle(),false,'visible controls should stay visible during beginSwitch');
+assert.equal([...timers.values()].some(t=>t.delay===3000),false,'idle timer should pause while switching/paused');
+window.playerConfigure({episode:6,currentEpisode:'ep-6',canPrevious:true,canNext:false});
+window.playerLoad('https://example.invalid/ep6.mp4',0);
+video.emit('loadedmetadata');
+assert.equal(isIdle(),false,'visible controls should remain visible until 3s after play');
+assert.equal([...timers.values()].some(t=>t.delay===3000),true,'play should schedule 3s idle timer when visible');
+fireIdleTimers();
+assert.equal(isIdle(),true,'visible controls should naturally hide 3s after playback resumes');
+
+console.log('silent autoplay switch, non-autoplay ended, normal pause, and visible-switch idle rhythm verified');
 `
