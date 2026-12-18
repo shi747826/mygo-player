@@ -82,6 +82,21 @@ func TestPlayerSilentAutoplaySwitchScript(t *testing.T) {
 	}
 }
 
+func TestPlayerMacOSMSEPipelineScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is only needed for browser-script regression checks")
+	}
+	html := playerHTML("https://example.invalid/video.mp4", "/state?token=fixture")
+	script := strings.Split(strings.Split(html, "<script>")[1], "</script>")[0]
+	input, _ := json.Marshal(map[string]string{"script": script})
+	cmd := exec.Command(node, "-e", macOSMSEHarness)
+	cmd.Stdin = strings.NewReader(string(input))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("macOS MSE pipeline regression: %v\n%s", err, out)
+	}
+}
+
 const lifecycleHarness = `
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
@@ -567,4 +582,142 @@ fireIdleTimers();
 assert.equal(isIdle(),true,'visible controls should naturally hide 3s after playback resumes');
 
 console.log('silent autoplay switch, non-autoplay ended, normal pause, and visible-switch idle rhythm verified');
+`
+
+const macOSMSEHarness = `
+const vm=require('node:vm'),assert=require('node:assert/strict');
+const {script}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const turn=()=>new Promise(resolve=>setTimeout(resolve,10));
+
+function createEnv({ua,canPlayHls='maybe',supportedMime=()=>true,openResponder}){
+  const hlsInstances=[],fetches=[],revoked=[],mediaSources=[];
+  class FakeHls{
+    static isSupported(){return true;}
+    static Events={ERROR:'hlsError',FRAG_BUFFERED:'hlsFragBuffered'};
+    static ErrorTypes={NETWORK_ERROR:'networkError',MEDIA_ERROR:'mediaError'};
+    constructor(cfg){this.cfg=cfg;this.handlers={};this.destroyed=false;hlsInstances.push(this);}
+    on(ev,fn){this.handlers[ev]=fn;}
+    loadSource(u){this.source=u;}
+    attachMedia(v){this.media=v;}
+    stopLoad(){}
+    startLoad(){}
+    recoverMediaError(){}
+    destroy(){this.destroyed=true;}
+  }
+  class FakeSourceBuffer{
+    constructor(mime){this.mime=mime;this.updating=false;this.appends=[];this.removes=[];this.listeners={};this.ranges=[];}
+    get buffered(){
+      const r=this.ranges;
+      return {length:r.length,start:i=>r[i][0],end:i=>r[i][1]};
+    }
+    addEventListener(n,fn){(this.listeners[n]??=[]).push(fn);}
+    appendBuffer(buf){
+      this.appends.push(buf);
+      this.updating=true;
+      setTimeout(()=>{
+        this.updating=false;
+        for(const fn of this.listeners.updateend||[])fn();
+      },0);
+    }
+    remove(s,e){
+      this.removes.push([s,e]);
+      this.updating=true;
+      setTimeout(()=>{
+        this.updating=false;
+        for(const fn of this.listeners.updateend||[])fn();
+      },0);
+    }
+    abort(){}
+  }
+  class FakeMediaSource{
+    static isTypeSupported(m){return supportedMime(m);}
+    constructor(){this.readyState='closed';this.duration=NaN;this.listeners={};this.sb=null;mediaSources.push(this);}
+    addEventListener(n,fn){(this.listeners[n]??=[]).push(fn);}
+    addSourceBuffer(mime){this.sb=new FakeSourceBuffer(mime);return this.sb;}
+    endOfStream(){this.readyState='ended';}
+    triggerOpen(){this.readyState='open';for(const fn of this.listeners.sourceopen||[])fn();}
+  }
+  const FakeURL=class extends URL{
+    static createObjectURL(obj){const u='blob:fake-'+mediaSources.length;setTimeout(()=>obj.triggerOpen(),0);return u;}
+    static revokeObjectURL(u){revoked.push(u);}
+  };
+  const video={currentTime:0,duration:0,readyState:0,error:null,paused:true,ended:false,muted:false,volume:1,playbackRate:1,defaultPlaybackRate:1,src:'',listeners:{},
+    canPlayType(t){return t==='application/vnd.apple.mpegurl'?canPlayHls:'';},
+    addEventListener(n,fn){(this.listeners[n]??=[]).push(fn);},
+    removeEventListener(n,fn){this.listeners[n]=(this.listeners[n]||[]).filter(x=>x!==fn);},
+    emit(n){for(const fn of [...(this.listeners[n]||[])])fn();},
+    removeAttribute(k){if(k==='src')this.src='';},
+    load(){},play(){return Promise.resolve();},pause(){this.paused=true;}};
+  const window={Hls:FakeHls,addEventListener(){}};
+  const stubEl={textContent:'',hidden:false,firstChild:null,style:{setProperty(){}},dataset:{},classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},appendChild(){},removeChild(){},replaceChildren(){},querySelectorAll(){return [];},contains(){return false;}};
+  const document={documentElement:{clientWidth:900},body:stubEl,head:stubEl,getElementById:id=>id==='video'?video:stubEl,createElement:()=>stubEl,createElementNS:()=>stubEl,querySelectorAll:()=>[],addEventListener(){}};
+  const fetcher=(u,opts)=>{
+    fetches.push({url:u,method:(opts&&opts.method)||'GET'});
+    if(u.startsWith('/fmp4/open?')){
+      const body=openResponder?openResponder(u):{sid:'sid-1',mime:'video/mp4; codecs="avc1.640028,mp4a.40.2"',duration:12,segments:[{i:0,s:0,e:4},{i:1,s:4,e:8},{i:2,s:8,e:12}]};
+      return Promise.resolve({ok:true,json:()=>Promise.resolve(body)});
+    }
+    if(u.startsWith('/fmp4/init?')||u.startsWith('/fmp4/seg?')){
+      return Promise.resolve({ok:true,arrayBuffer:()=>Promise.resolve(new ArrayBuffer(16))});
+    }
+    return Promise.resolve({ok:true,headers:{get:()=>''}});
+  };
+  vm.runInNewContext(script,{document,window,navigator:{userAgent:ua},URL:FakeURL,MediaSource:FakeMediaSource,AbortController,fetch:fetcher,setInterval:()=>1,clearInterval(){},setTimeout,clearTimeout,console});
+  return {video,window,hlsInstances,fetches,revoked,mediaSources};
+}
+
+(async()=>{
+  const macUA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+  const winUA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Edg/134.0.0.0';
+
+  // 1) macOS MP4 -> uses fMP4 MSE pipeline, fetches init + seg 0, handles seek to seg 2, cleans up on switch.
+  const mac=createEnv({ua:macUA});
+  await turn();await turn();
+  assert.equal(mac.window.playerMode(),'fmp4-mse');
+  assert.equal(mac.mediaSources.length,1);
+  assert.equal(mac.mediaSources[0].duration,12);
+  assert.equal(mac.fetches.some(f=>f.url.startsWith('/fmp4/init?')),true);
+  assert.equal(mac.fetches.some(f=>f.url.includes('/fmp4/seg?')&&f.url.includes('&i=0')),true);
+  // Seek to 9s -> fetches seg 2.
+  mac.video.currentTime=9;
+  mac.video.emit('seeking');
+  await turn();await turn();
+  assert.equal(mac.fetches.some(f=>f.url.includes('/fmp4/seg?')&&f.url.includes('&i=2')),true);
+
+  // Switch to HLS on macOS -> closes fMP4 session and uses hls.js FIRST.
+  mac.window.playerLoad('https://cdn.invalid/live.m3u8',0);
+  await turn();
+  assert.equal(mac.fetches.some(f=>f.url.startsWith('/fmp4/close?')&&f.method==='POST'),true);
+  assert.equal(mac.revoked.length>=1,true);
+  assert.equal(mac.hlsInstances.length,1);
+  assert.equal(mac.window.playerMode(),'hls-mse');
+
+  // If hls.js exhausts fatal errors on macOS, falls back to native HLS instead of failing.
+  for(let i=0;i<4;i+=1)mac.hlsInstances[0].handlers.hlsError('hlsError',{fatal:true,type:'networkError',details:'manifestLoadError'});
+  await turn();
+  assert.equal(mac.hlsInstances[0].destroyed,true);
+  assert.equal(mac.window.playerMode(),'native');
+  assert.equal(mac.video.src,'https://cdn.invalid/live.m3u8');
+
+  // 2) macOS MP4 with unsupported codec -> falls back to native <video src>.
+  const unsup=createEnv({ua:macUA,supportedMime:()=>false});
+  await turn();
+  assert.equal(unsup.window.playerMode(),'native');
+  assert.equal(unsup.video.src,'https://example.invalid/video.mp4');
+
+  // 3) macOS opaque URL returning {kind:'hls'} -> hands off to hls.js.
+  const opaque=createEnv({ua:macUA,openResponder:()=>({kind:'hls'})});
+  await turn();
+  assert.equal(opaque.hlsInstances.length,1);
+  assert.equal(opaque.window.playerMode(),'hls-mse');
+
+  // 4) Windows Chromium MP4 -> stays native, never calls /fmp4/open.
+  const win=createEnv({ua:winUA,canPlayHls:''});
+  await turn();
+  assert.equal(win.fetches.some(f=>f.url.startsWith('/fmp4/')),false);
+  assert.equal(win.window.playerMode(),'native');
+  assert.equal(win.video.src,'https://example.invalid/video.mp4');
+
+  console.log('macOS fMP4 MSE, seek, cleanup, HLS-first + native fallback, unsupported fallback, and Windows native preservation verified');
+})().catch(error=>{console.error(error);process.exitCode=1});
 `
