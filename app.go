@@ -46,6 +46,19 @@ type app struct {
 	showProxySettings                         bool
 	manualProxy                               string
 	proxyInput                                string
+	pluginExpandedID                          string
+	pluginConfirmUninstallID                  string
+	pluginVersionBusy                         map[string]bool
+	pluginVersionList                         map[string][]plugins.ReleaseInfo
+	pluginVersionErr                          map[string]string
+	checkingAllUpdates                        bool
+	libraryFilter                             string
+	favoriteSort                              string
+	confirmClearHistory                       bool
+	accountStatusError                        bool
+	searchHistory                             []string
+	detailEpSegment                           int
+	detailEpSegmentSeries                     string
 	pluginInstallCancel                       context.CancelFunc
 	accShelfCancel                            context.CancelFunc
 	hgSortSel                                 int
@@ -192,7 +205,7 @@ func (p *preparedEpisode) close() {
 }
 func newApp(c *catalog.Client, _ any) *app {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &app{client: c, ctx: ctx, cancel: cancel, page: "推荐", quality: "自动", autoplay: true, volume: 0.8, rate: 1, covers: map[string]*ui.Bitmap{}, coverUsed: map[string]int64{}, coverPending: map[string]bool{}, coverSlots: make(chan struct{}, 4), sourceStores: map[string]*catalog.Client{}, danmakuVisible: true, danmakuPosition: "full", danmakuSize: "medium", danmakuSpeed: "medium", danmakuOpacity: 80}
+	a := &app{client: c, ctx: ctx, cancel: cancel, page: "推荐", quality: "自动", autoplay: true, volume: 0.8, rate: 1, favoriteSort: "recent", covers: map[string]*ui.Bitmap{}, coverUsed: map[string]int64{}, coverPending: map[string]bool{}, coverSlots: make(chan struct{}, 4), sourceStores: map[string]*catalog.Client{}, danmakuVisible: true, danmakuPosition: "full", danmakuSize: "medium", danmakuSpeed: "medium", danmakuOpacity: 80}
 	a.prefsSaved = a.currentPreferences()
 	a.refreshLibrary()
 	return a
@@ -303,8 +316,9 @@ func (a *app) loadPage(page string, more bool) {
 	}
 	if page == "收藏" || page == "历史" {
 		cancel()
+		a.confirmClearHistory = false
 		a.refreshStore()
-		a.items = libraryItems(a.library, page, query)
+		a.items = libraryItemsSorted(a.library, page, a.libraryFilter, a.favoriteSort)
 		a.busy = false
 		return
 	}
@@ -493,18 +507,34 @@ func (a *app) backfillCovers(ctx context.Context, items []catalog.Series) error 
 	return nil
 }
 func libraryItems(lib catalog.Library, page, query string) []catalog.Series {
+	return libraryItemsSorted(lib, page, query, "title")
+}
+
+func libraryItemsSorted(lib catalog.Library, page, query, favSort string) []catalog.Series {
 	out := []catalog.Series{}
+	q := strings.ToLower(strings.TrimSpace(query))
 	if page == "收藏" {
 		for _, s := range lib.Favorites {
-			if query == "" || strings.Contains(strings.ToLower(s.Title), strings.ToLower(query)) {
+			if q == "" || strings.Contains(strings.ToLower(s.Title), q) {
 				out = append(out, s)
 			}
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
+		sort.Slice(out, func(i, j int) bool {
+			if favSort == "recent" {
+				ai, aj := out[i].AddedAt, out[j].AddedAt
+				if !ai.Equal(aj) {
+					return ai.After(aj)
+				}
+			}
+			if out[i].Title != out[j].Title {
+				return out[i].Title < out[j].Title
+			}
+			return out[i].ID < out[j].ID
+		})
 	} else {
 		ps := []catalog.Progress{}
 		for _, p := range lib.History {
-			if query == "" || strings.Contains(strings.ToLower(p.Series.Title), strings.ToLower(query)) {
+			if q == "" || strings.Contains(strings.ToLower(p.Series.Title), q) {
 				ps = append(ps, p)
 			}
 		}
@@ -514,6 +544,169 @@ func libraryItems(lib catalog.Library, page, query string) []catalog.Series {
 		}
 	}
 	return out
+}
+
+func (a *app) refreshLibraryView() {
+	a.refreshStore()
+	if a.page == "收藏" || a.page == "历史" {
+		a.items = libraryItemsSorted(a.library, a.page, a.libraryFilter, a.favoriteSort)
+	}
+}
+
+func (a *app) deleteHistoryItem(seriesID string) {
+	if a.store() == nil || strings.TrimSpace(seriesID) == "" {
+		return
+	}
+	if err := a.store().DeleteHistory(seriesID); err != nil {
+		a.message = "删除观看历史失败"
+		return
+	}
+	a.refreshLibraryView()
+}
+
+func (a *app) clearHistory() {
+	if a.store() == nil {
+		return
+	}
+	a.confirmClearHistory = false
+	if err := a.store().ClearHistory(); err != nil {
+		a.message = "清空观看历史失败"
+		return
+	}
+	a.refreshLibraryView()
+}
+
+func (a *app) otherEnabledSources() []plugins.Manifest {
+	if a.pluginManager == nil {
+		return nil
+	}
+	var out []plugins.Manifest
+	for _, m := range a.pluginManager.Manifests() {
+		if m.ID != a.source && a.pluginManager.Enabled(m.ID) && a.hasPluginClient(m.ID) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (a *app) searchInOtherSource(sourceID, query string) {
+	query = strings.TrimSpace(query)
+	if sourceID == "" || query == "" {
+		return
+	}
+	if a.fullscreenVideo {
+		a.exitFullscreen()
+	}
+	a.windowFullscreen = false
+	a.showPlayer = false
+	a.setPortrait(false)
+	a.rememberRoute(pageRoute{Source: sourceID, Page: "搜索", Query: query})
+	a.switchPluginToPage(sourceID, "搜索", query)
+}
+
+func (a *app) cyclePlaybackQuality() {
+	if len(a.qualities) < 2 {
+		return
+	}
+	idx := -1
+	for i, q := range a.qualities {
+		if q == a.quality {
+			idx = i
+			break
+		}
+	}
+	next := a.qualities[(idx+1)%len(a.qualities)]
+	a.clearPreloads()
+	a.quality = next
+	a.qualityChosen = true
+	a.savePrefs()
+	a.changeQuality()
+}
+
+func (a *app) openEpisodesFromPlayer() {
+	if a.playingSeries.ID == "" {
+		return
+	}
+	if a.fullscreenVideo {
+		a.exitFullscreen()
+	}
+	a.windowFullscreen = false
+	a.setPortrait(false)
+	a.selectSeries(a.playingSeries, false)
+}
+
+func (a *app) recordSearchHistory(q string) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return
+	}
+	next := make([]string, 0, min(15, len(a.searchHistory)+1))
+	next = append(next, q)
+	lower := strings.ToLower(q)
+	for _, old := range a.searchHistory {
+		if strings.ToLower(strings.TrimSpace(old)) == lower {
+			continue
+		}
+		next = append(next, old)
+		if len(next) >= 15 {
+			break
+		}
+	}
+	a.searchHistory = next
+	a.savePrefs()
+}
+
+func (a *app) clearSearchHistory() {
+	if len(a.searchHistory) == 0 {
+		return
+	}
+	a.searchHistory = nil
+	a.savePrefs()
+}
+
+func (a *app) canGoBack() bool {
+	return a.fullscreenVideo || a.windowFullscreen || a.showPlayer || a.selected.ID != "" || len(a.navHistory) > 0
+}
+
+func (a *app) canGoForward() bool {
+	return len(a.navForward) > 0
+}
+
+const episodeSegmentSize = 30
+
+func episodeSegmentRanges(total int) [][2]int {
+	if total <= 0 {
+		return nil
+	}
+	var out [][2]int
+	for start := 0; start < total; start += episodeSegmentSize {
+		end := min(total, start+episodeSegmentSize)
+		out = append(out, [2]int{start, end})
+	}
+	return out
+}
+
+func (a *app) defaultEpisodeSegment(seriesID string, eps []catalog.Episode) int {
+	if len(eps) <= episodeSegmentSize {
+		return 0
+	}
+	// Prefer currently playing episode if same series.
+	if a.playingSeries.ID == seriesID && a.playingEpisode.ID != "" {
+		for i, ep := range eps {
+			if ep.ID == a.playingEpisode.ID {
+				return i / episodeSegmentSize
+			}
+		}
+	}
+	// Otherwise prefer last watched episode in history.
+	if p, ok := a.library.History[seriesID]; ok {
+		for i, ep := range eps {
+			if ep.ID == p.Episode.ID || (p.Episode.Number > 0 && ep.Number == p.Episode.Number) {
+				return i / episodeSegmentSize
+			}
+		}
+	}
+	return 0
 }
 func mergeSeries(old, more []catalog.Series) []catalog.Series {
 	seen := map[string]bool{}
@@ -1269,7 +1462,7 @@ func (a *app) toggleFavorite(s catalog.Series) {
 	}
 	a.refreshStore()
 	if a.page == "收藏" {
-		a.items = libraryItems(a.library, "收藏", strings.TrimSpace(a.query))
+		a.items = libraryItemsSorted(a.library, "收藏", a.libraryFilter, a.favoriteSort)
 	}
 }
 func (a *app) playerChanged(fn func()) {

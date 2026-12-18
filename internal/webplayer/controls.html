@@ -27,7 +27,7 @@
     </div>
     <label class="dm-switch"><span>显示弹幕</span><input id="dm-enabled" type="checkbox" role="switch" aria-label="显示弹幕"></label>
   </div>
-  <div id="player-heading" class="top-shade"><div id="player-title" class="player-title"></div><div id="episode-label" class="episode-label"></div></div>
+  <div id="player-heading" class="top-shade"><div class="heading-meta"><div id="player-title" class="player-title"></div><div id="episode-label" class="episode-label"></div></div><button id="exit-portrait" class="portrait-exit-btn" type="button" hidden aria-label="退出竖屏" title="退出竖屏">退出竖屏</button></div>
   <div id="speed-toast" class="speed-toast" aria-hidden="true"></div>
   <div id="volume-toast" class="volume-toast" aria-hidden="true">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path id="volume-toast-icon" d="M3 9v6h4l5 4V5L7 9z"/></svg>
@@ -47,6 +47,7 @@
         <span id="time" class="time">00:00 / 00:00</span>
       </div>
       <div class="right-buttons">
+        <button id="favorite-button" class="icon-button" type="button" aria-label="收藏" title="收藏" aria-pressed="false"></button>
         <button id="danmaku-button" type="button" aria-haspopup="true" aria-expanded="false">弹幕</button>
         <button id="quality" class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">画质</button>
         <button id="episode" class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">选集</button>

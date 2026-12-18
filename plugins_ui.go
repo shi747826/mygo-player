@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -293,29 +294,126 @@ func (a *app) cancelPluginInstall() {
 
 func (a *app) applyManualProxyInput() {
 	raw := strings.TrimSpace(a.proxyInput)
+	var msg string
 	if raw == "" {
 		a.manualProxy = ""
 		a.proxyInput = ""
 		plugins.SetManualProxy("")
 		a.pluginErrStage = ""
 		a.pluginFailedAction = nil
-		a.pluginMessage = "已清除手动代理，将自动跟随系统代理"
+		msg = "已清除手动代理，将自动跟随系统代理"
+		a.pluginMessage = msg
 		a.savePrefs()
-		return
-	}
-	normalized := plugins.SetManualProxy(raw)
-	if normalized == "" {
-		a.pluginErrStage = "代理配置"
+	} else {
+		normalized := plugins.SetManualProxy(raw)
+		if normalized == "" {
+			a.pluginErrStage = "代理配置"
+			a.pluginFailedAction = nil
+			a.pluginMessage = "代理地址格式无效，请输入如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080"
+			return
+		}
+		a.manualProxy = normalized
+		a.proxyInput = normalized
+		a.pluginErrStage = ""
 		a.pluginFailedAction = nil
-		a.pluginMessage = "代理地址格式无效，请输入如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080"
+		msg = "已启用手动代理：" + normalized
+		a.pluginMessage = msg
+		a.savePrefs()
+	}
+	// 自动静默重启已运行的插件子进程，确保代理变更立即生效。
+	if a.pluginManager != nil && !a.pluginBusy && !a.playerUpdate.busy {
+		a.restartPluginsSilently(msg)
+	}
+}
+
+// restartPluginsSilently closes and re-opens enabled plugin subprocesses so
+// updated proxy settings take effect immediately without showing install errors.
+func (a *app) restartPluginsSilently(doneMessage string) {
+	if a.pluginManager == nil || a.pluginBusy || a.playerUpdate.busy {
 		return
 	}
-	a.manualProxy = normalized
-	a.proxyInput = normalized
+	a.changePlugins(func() error { return nil }, doneMessage)
+}
+
+func (a *app) checkSinglePluginUpdate(id string) {
+	if a.pluginManager == nil || a.closed || a.win == nil || id == "" {
+		return
+	}
+	if a.pluginManager.UpdateSource(id) == "" {
+		a.pluginErrStage = ""
+		a.pluginFailedAction = nil
+		a.pluginMessage = "该插件未配置 GitHub 更新地址，请通过 ZIP 或链接更新"
+		return
+	}
 	a.pluginErrStage = ""
 	a.pluginFailedAction = nil
-	a.pluginMessage = "已启用手动代理：" + normalized
-	a.savePrefs()
+	a.pluginMessage = "正在检查插件更新…"
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		rel, err := a.pluginManager.CheckPluginUpdate(ctx, id)
+		a.win.Update(func() {
+			if a.closed {
+				return
+			}
+			if err != nil {
+				a.pluginErrStage = "检查更新"
+				a.pluginMessage = "检查插件更新失败：" + err.Error()
+				return
+			}
+			if rel == nil {
+				delete(a.pluginReleases.available, id)
+				a.pluginErrStage = ""
+				a.pluginMessage = "该插件已是最新版本"
+				return
+			}
+			if a.pluginReleases.available == nil {
+				a.pluginReleases.available = map[string]plugins.ReleaseInfo{}
+			}
+			a.pluginReleases.available[id] = *rel
+			a.pluginErrStage = ""
+			a.pluginMessage = "发现插件新版本 v" + rel.Version
+		})
+	}()
+}
+
+func (a *app) loadPluginVersions(id string) {
+	if a.pluginManager == nil || a.closed || a.win == nil || id == "" {
+		return
+	}
+	if a.pluginVersionBusy == nil {
+		a.pluginVersionBusy = map[string]bool{}
+	}
+	if a.pluginVersionBusy[id] {
+		return
+	}
+	if a.pluginVersionErr == nil {
+		a.pluginVersionErr = map[string]string{}
+	}
+	a.pluginVersionBusy[id] = true
+	a.pluginVersionErr[id] = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		list, err := a.pluginManager.ListPluginReleases(ctx, id, 10)
+		a.win.Update(func() {
+			if a.closed {
+				return
+			}
+			a.pluginVersionBusy[id] = false
+			if err != nil {
+				a.pluginVersionErr[id] = "获取历史版本失败：" + err.Error()
+				return
+			}
+			if a.pluginVersionList == nil {
+				a.pluginVersionList = map[string][]plugins.ReleaseInfo{}
+			}
+			a.pluginVersionList[id] = list
+			if len(list) == 0 {
+				a.pluginVersionErr[id] = "未找到可切换的历史版本"
+			}
+		})
+	}()
 }
 
 func (a *app) uninstallPlugin(id string) {
@@ -483,6 +581,10 @@ func (a *app) changePluginsWithMeta(work func() error, message string, getStage 
 }
 
 func (a *app) switchPlugin(id string) {
+	a.switchPluginToPage(id, "推荐", "")
+}
+
+func (a *app) switchPluginToPage(id, targetPage, targetQuery string) {
 	if a.pluginBusy || a.pluginManager == nil || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
 		return
 	}
@@ -513,7 +615,10 @@ func (a *app) switchPlugin(id string) {
 	a.pluginHostMu.Lock()
 	a.source = id
 	a.pluginHostMu.Unlock()
-	a.query = ""
+	a.query = targetQuery
+	if targetPage == "搜索" && targetQuery != "" {
+		a.searchedQuery = targetQuery
+	}
 	a.channel = ""
 	a.channelSel = 0
 	a.hgSort = ""
@@ -526,5 +631,8 @@ func (a *app) switchPlugin(id string) {
 	a.showPlayer = false
 	a.refreshStore()
 	a.restoreAccount()
-	a.loadPage("推荐", false)
+	if targetPage == "" {
+		targetPage = "推荐"
+	}
+	a.loadPage(targetPage, false)
 }

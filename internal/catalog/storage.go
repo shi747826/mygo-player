@@ -94,6 +94,9 @@ func (c *Client) ToggleFavorite(series Series) (bool, error) {
 	if exists {
 		delete(next.Favorites, series.ID)
 	} else {
+		if series.AddedAt.IsZero() {
+			series.AddedAt = time.Now().UTC()
+		}
 		next.Favorites[series.ID] = series
 	}
 	if err := c.persist(next); err != nil {
@@ -116,6 +119,9 @@ func (c *Client) MergeFavorites(series []Series) (int, error) {
 		}
 		if _, exists := next.Favorites[s.ID]; exists {
 			continue
+		}
+		if s.AddedAt.IsZero() {
+			s.AddedAt = time.Now().UTC()
 		}
 		next.Favorites[s.ID] = s
 		added++
@@ -159,6 +165,42 @@ func (c *Client) SaveProgress(p Progress) error {
 	next := cloneLibrary(c.library)
 	next.History[p.Series.ID] = p
 	pruneHistory(next.History)
+	if err := c.persist(next); err != nil {
+		return err
+	}
+	c.library = next
+	return nil
+}
+
+// DeleteHistory 删除单条观看历史记录；不存在时直接返回 nil。
+func (c *Client) DeleteHistory(seriesID string) error {
+	seriesID = strings.TrimSpace(seriesID)
+	if seriesID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.library.History[seriesID]; !exists {
+		return nil
+	}
+	next := cloneLibrary(c.library)
+	delete(next.History, seriesID)
+	if err := c.persist(next); err != nil {
+		return err
+	}
+	c.library = next
+	return nil
+}
+
+// ClearHistory 清空全部观看历史记录，保留收藏。
+func (c *Client) ClearHistory() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.library.History) == 0 {
+		return nil
+	}
+	next := cloneLibrary(c.library)
+	next.History = map[string]Progress{}
 	if err := c.persist(next); err != nil {
 		return err
 	}

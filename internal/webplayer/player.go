@@ -191,6 +191,7 @@ type ControlConfig struct {
 	WindowFullscreen bool             `json:"windowFullscreen"`
 	CanPrevious      bool             `json:"canPrevious"`
 	CanNext          bool             `json:"canNext"`
+	Favorited        bool             `json:"favorited"`
 	// 弹幕显示设置：位置、字号与不透明度都由应用保存在本机，随配置下发。
 	DanmakuAvailable bool   `json:"danmakuAvailable"`
 	DanmakuEnabled   bool   `json:"danmakuEnabled"`

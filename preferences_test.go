@@ -31,21 +31,21 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	if err := savePreferences(dir, want); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadPreferences(dir); got != want {
+	if got := loadPreferences(dir); !got.equal(want) {
 		t.Fatalf("got %+v want %+v", got, want)
 	}
 }
 
 func TestPreferencesDefaultsWhenMissingOrBroken(t *testing.T) {
 	dir := t.TempDir()
-	if got := loadPreferences(dir); got != defaultPreferences() {
+	if got := loadPreferences(dir); !got.equal(defaultPreferences()) {
 		t.Fatalf("missing file: %+v", got)
 	}
 	path := preferencesPath(dir)
 	if err := os.WriteFile(path, []byte("{ this is not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadPreferences(dir); got != defaultPreferences() {
+	if got := loadPreferences(dir); !got.equal(defaultPreferences()) {
 		t.Fatalf("broken file: %+v", got)
 	}
 	// 损坏的文件保留原样，方便用户自己修。

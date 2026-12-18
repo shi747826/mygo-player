@@ -11,7 +11,7 @@ type controlConfigDigest struct {
 	episode, episodeCount, qualityCount                                int
 	firstEpisodeID, lastEpisodeID                                      string
 	autoplay, portrait, pinned, fullscreen, windowFullscreen           bool
-	canPrevious, canNext, danmakuAvailable, danmakuEnabled             bool
+	canPrevious, canNext, favorited, danmakuAvailable, danmakuEnabled  bool
 	danmakuPosition, danmakuSize, danmakuSpeed                         string
 	danmakuOpacity                                                     int
 }
@@ -25,12 +25,13 @@ func (a *app) configurePlayerControls(p *webplayer.Player) {
 		lastID = a.playingEpisodes[n-1].ID
 	}
 	danmakuAvail := a.sourceHas("danmaku")
+	_, isFav := a.library.Favorites[a.playingSeries.ID]
 	digest := controlConfigDigest{
 		title: a.playingSeries.Title, currentEpisode: a.playingEpisode.ID, quality: a.quality,
 		episode: a.playingEpisode.Number, episodeCount: len(a.playingEpisodes), qualityCount: len(a.qualities),
 		firstEpisodeID: firstID, lastEpisodeID: lastID,
 		autoplay: a.autoplay, portrait: a.portrait, pinned: a.pinned, fullscreen: a.fullscreenVideo, windowFullscreen: a.windowFullscreen,
-		canPrevious: a.canJump(-1), canNext: a.canJump(1), danmakuAvailable: danmakuAvail, danmakuEnabled: danmakuAvail && a.danmakuVisible,
+		canPrevious: a.canJump(-1), canNext: a.canJump(1), favorited: isFav, danmakuAvailable: danmakuAvail, danmakuEnabled: danmakuAvail && a.danmakuVisible,
 		danmakuPosition: a.danmakuPosition, danmakuSize: a.danmakuSize, danmakuSpeed: a.danmakuSpeed, danmakuOpacity: a.danmakuOpacity,
 	}
 	if a.lastControlPlayer == p && a.lastControlDigest == digest {
@@ -47,12 +48,13 @@ func (a *app) playerControlConfig() webplayer.ControlConfig {
 	for _, ep := range a.playingEpisodes {
 		episodes = append(episodes, webplayer.ControlEpisode{ID: ep.ID, Number: ep.Number})
 	}
+	_, isFav := a.library.Favorites[a.playingSeries.ID]
 	return webplayer.ControlConfig{
 		Title: a.playingSeries.Title, Episode: a.playingEpisode.Number,
 		Episodes: episodes, CurrentEpisode: a.playingEpisode.ID,
 		Qualities: a.qualities, Quality: a.quality, Autoplay: a.autoplay,
 		Portrait: a.portrait, Pinned: a.pinned, Fullscreen: a.fullscreenVideo, WindowFullscreen: a.windowFullscreen,
-		CanPrevious: a.canJump(-1), CanNext: a.canJump(1),
+		CanPrevious: a.canJump(-1), CanNext: a.canJump(1), Favorited: isFav,
 		DanmakuAvailable: a.sourceHas("danmaku"), DanmakuEnabled: a.sourceHas("danmaku") && a.danmakuVisible, DanmakuPosition: a.danmakuPosition,
 		DanmakuSize: a.danmakuSize, DanmakuSpeed: a.danmakuSpeed, DanmakuOpacity: a.danmakuOpacity,
 	}
@@ -137,6 +139,11 @@ func (a *app) playerControlHandler(p *webplayer.Player) func(webplayer.ControlAc
 			// Only change the app layout; never alter the native window state.
 			if !a.fullscreenVideo {
 				a.windowFullscreen = action.Value == "true"
+			}
+		case "favorite":
+			if a.playingSeries.ID != "" {
+				a.toggleFavorite(a.playingSeries)
+				a.configurePlayerControls(p)
 			}
 		case "fullscreen":
 			if action.Value == "true" && !a.fullscreenVideo {

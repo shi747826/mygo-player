@@ -79,6 +79,13 @@ var githubProxyCache struct {
 	values map[string]string
 }
 
+// ProxyFunc resolves the outbound HTTP proxy for any host request:
+// bypasses loopback/unspecified hosts, then checks manual proxy, environment
+// proxy (respecting NO_PROXY), and finally macOS/Windows system proxy.
+func ProxyFunc(req *http.Request) (*url.URL, error) {
+	return githubProxy(req)
+}
+
 func githubProxy(req *http.Request) (*url.URL, error) {
 	host := req.URL.Hostname()
 	ip := net.ParseIP(host)

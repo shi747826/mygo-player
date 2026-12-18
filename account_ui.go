@@ -31,6 +31,13 @@ func (a *app) accountView(c *ui.Context) {
 					button(c, "刷新资料").Disabled(a.accountBusy).OnClick(func() { a.refreshAccountProfile() })
 					button(c, "退出登录").OnClick(func() { a.signOutAccount() })
 				})
+				if a.accountStatus != "" {
+					statusColor := appleBlue
+					if a.accountStatusError {
+						statusColor = ui.Hex("#ff3b30")
+					}
+					ui.Text(c, a.accountStatus).FontSize(12).TextColor(statusColor).Wrap()
+				}
 				a.accountSyncSection(c)
 				return
 			}
@@ -61,7 +68,11 @@ func (a *app) accountView(c *ui.Context) {
 				}
 			})
 			if a.accountStatus != "" {
-				ui.Text(c, a.accountStatus).FontSize(12).TextColor(appleMuted).Wrap()
+				statusColor := appleMuted
+				if a.accountStatusError {
+					statusColor = ui.Hex("#ff3b30")
+				}
+				ui.Text(c, a.accountStatus).FontSize(12).TextColor(statusColor).Wrap()
 			}
 		})
 	})
@@ -103,11 +114,13 @@ func (a *app) startAccountLogin() {
 	client, err := a.accountPlugin("account")
 	if err != nil {
 		a.accountStatus = friendlyAccount(err)
+		a.accountStatusError = true
 		return
 	}
 	a.cancelAccountLogin()
 	a.accountBusy = true
 	a.accountStatus = "正在获取二维码…"
+	a.accountStatusError = false
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 	a.accountCancel = cancel
 	gen := a.accountGen
@@ -122,10 +135,12 @@ func (a *app) startAccountLogin() {
 			a.accountBusy = false
 			if err != nil {
 				a.accountStatus = friendlyAccount(err)
+				a.accountStatusError = true
 				return
 			}
 			a.accountQR, a.accountQRImage = ch.Image, nil
 			a.accountStatus = "请用当前源对应的 App 扫码确认"
+			a.accountStatusError = false
 		})
 		if err == nil {
 			a.pollAccountLogin(ctx, gen, client, ch)
@@ -157,6 +172,7 @@ func (a *app) pollAccountLogin(ctx context.Context, gen int, client *plugins.Cli
 				a.accountQR, a.accountQRImage = nil, nil
 				if !errors.Is(ctx.Err(), context.Canceled) {
 					a.accountStatus = "二维码已过期，请重新获取"
+					a.accountStatusError = true
 				}
 			})
 			return
@@ -165,6 +181,7 @@ func (a *app) pollAccountLogin(ctx context.Context, gen int, client *plugins.Cli
 			a.win.Update(func() {
 				if !a.closed && gen == a.accountGen {
 					a.accountStatus = friendlyAccount(err)
+					a.accountStatusError = true
 				}
 			})
 			return
@@ -192,11 +209,12 @@ func (a *app) finishAccountLogin(ctx context.Context, gen int, client *plugins.C
 		}
 		if err != nil {
 			a.accountStatus = friendlyAccount(err)
+			a.accountStatusError = true
 			return
 		}
 		a.accountProfile, a.accountLoggedIn = profile, true
 		a.accountQR, a.accountQRImage = nil, nil
-		a.accountStatus, a.accountBusy = "", false
+		a.accountStatus, a.accountStatusError, a.accountBusy = "", false, false
 		a.syncAccountFavorites()
 	})
 }
@@ -221,8 +239,11 @@ func (a *app) refreshAccountProfile() {
 	client, err := a.accountPlugin("account")
 	if err != nil {
 		a.accountStatus = friendlyAccount(err)
+		a.accountStatusError = true
 		return
 	}
+	a.accountStatus = "正在刷新资料…"
+	a.accountStatusError = false
 	a.requestAccountProfile(client, true)
 }
 
@@ -257,11 +278,18 @@ func (a *app) requestAccountProfile(client *plugins.Client, showError bool) {
 				}
 				if showError {
 					a.accountStatus = friendlyAccount(err)
+					a.accountStatusError = true
 				}
 				return
 			}
 			a.accountProfile, a.accountLoggedIn = profile, true
-			a.accountStatus = ""
+			if showError {
+				a.accountStatus = "资料已刷新"
+				a.accountStatusError = false
+			} else {
+				a.accountStatus = ""
+				a.accountStatusError = false
+			}
 			a.syncAccountFavorites()
 		})
 	}()
@@ -272,6 +300,7 @@ func (a *app) signOutAccount() {
 	client, err := a.accountPlugin("account")
 	a.resetSourceAccount()
 	a.accountStatus = "已退出登录"
+	a.accountStatusError = false
 	if err != nil {
 		return
 	}
@@ -287,6 +316,7 @@ func (a *app) signOutAccount() {
 		a.win.Update(func() {
 			if !a.closed && gen == a.accountGen && !a.accountLoggedIn {
 				a.accountStatus = "已清除界面状态，但插件退出失败：" + friendlyAccount(err)
+				a.accountStatusError = true
 			}
 		})
 	}()
@@ -301,6 +331,7 @@ func (a *app) cancelAccountLogin() {
 	a.accountBusy = false
 	a.accountQR, a.accountQRImage = nil, nil
 	a.accountStatus = "已取消扫码"
+	a.accountStatusError = false
 }
 
 func friendlyAccount(err error) string {

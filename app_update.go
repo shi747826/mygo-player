@@ -274,6 +274,45 @@ func (a *app) checkPluginUpdatesOnLaunch() {
 	wg.Wait()
 }
 
+// checkAllUpdatesManual checks both the desktop player and all installed plugins,
+// surfacing explicit feedback ("已是最新" or found updates) in the plugin page banner.
+func (a *app) checkAllUpdatesManual() {
+	if a.win == nil || a.closed || a.checkingAllUpdates || a.pluginBusy || a.playerUpdate.busy {
+		return
+	}
+	a.checkingAllUpdates = true
+	a.pluginErrStage = ""
+	a.pluginFailedAction = nil
+	a.pluginMessage = "正在检查主程序与插件更新…"
+	go func() {
+		a.checkPlayerUpdateOnLaunch()
+		a.checkPluginUpdatesOnLaunch()
+		a.win.Update(func() {
+			if a.closed {
+				return
+			}
+			a.checkingAllUpdates = false
+			hasApp := a.hasPlayerUpdate()
+			pluginCount := len(a.pluginReleases.available)
+			switch {
+			case hasApp && pluginCount > 0:
+				a.pluginMessage = fmt.Sprintf("发现主程序新版本及 %d 个插件更新", pluginCount)
+			case hasApp:
+				ver := a.pendingPlayerVersion()
+				if ver != "" {
+					a.pluginMessage = "发现主程序新版本 v" + ver + "，请点击右上角「更新」"
+				} else {
+					a.pluginMessage = "发现主程序新版本，请点击右上角「更新」"
+				}
+			case pluginCount > 0:
+				a.pluginMessage = fmt.Sprintf("发现 %d 个插件有新版本可更新", pluginCount)
+			default:
+				a.pluginMessage = "主程序与全部插件均已是最新"
+			}
+		})
+	}()
+}
+
 func isNewerSemver(candidate, current string) bool {
 	parse := func(s string) ([3]int, bool) {
 		parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(s), "v"), ".")

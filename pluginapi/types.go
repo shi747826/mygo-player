@@ -23,6 +23,7 @@ type Series struct {
 	Season       int          `json:"season,omitempty"`
 	ReleaseState ReleaseState `json:"release_state,omitempty"`
 	ReleaseNote  string       `json:"release_note,omitempty"`
+	AddedAt      time.Time    `json:"added_at,omitempty"`
 }
 type Episode struct {
 	ID     string `json:"id"`

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -113,6 +114,31 @@ func (a *app) sidebarSearch(c *ui.Context) {
 			a.submitSearch()
 		}
 	})
+	if c.Focused(a.searchBox) && len(a.searchHistory) > 0 {
+		ui.Column(c.Key("sidebar-search-history")).FillWidth().Padding(8, 8).Gap(6).Margin(0, 0, 6, 0).
+			Radius(10).Background(appleSurface).Border(.5, appleHairline).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "最近搜索").FontSize(11).TextColor(appleMuted).Grow(1)
+				ui.ButtonBase(c.Key("clear-search-history")).Padding(2, 6).Radius(6).Cursor(ui.CursorPointer).
+					Label("清除搜索历史").OnClick(a.clearSearchHistory).Children(func() {
+					ui.Text(c, "清除").FontSize(11).TextColor(appleMuted)
+				})
+			})
+			ui.Row(c).FillWidth().Gap(4).Wrap().Children(func() {
+				limit := min(8, len(a.searchHistory))
+				for i := 0; i < limit; i++ {
+					term := a.searchHistory[i]
+					ui.ButtonBase(c.Key("sh-"+term)).Padding(3, 8).Radius(999).Background(appleCanvas).
+						Cursor(ui.CursorPointer).Label("搜索 " + term).OnClick(func() {
+						a.query = term
+						a.submitSearch()
+					}).Children(func() {
+						ui.Text(c, term).FontSize(11.5).TextColor(appleInk).SingleLine()
+					})
+				}
+			})
+		})
+	}
 }
 func (a *app) musicSidebar(c *ui.Context) {
 	pane := ui.Column(c).Width(musicSidebarWidth).FillHeight().Padding(14).Gap(4).Background(appleCanvas)
@@ -196,14 +222,24 @@ func (a *app) windowControls(c *ui.Context) {
 // source subtitle between the window edge and the catalog.
 func (a *app) musicHeader(c *ui.Context) {
 	top := max(float32(52), c.TitleBar().Height+12)
-	ui.Column(c).FillWidth().Padding(top, 28, 16, 28).Children(func() {
+	ui.Row(c).FillWidth().Padding(top, 28, 16, 28).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("nav-history-buttons")).Gap(2).Shrink(0).AlignItems(ui.Center).Children(func() {
+			back := shellIconButton(c.Key("nav-back"), "chevron.left", "后退").Size(28, 28).Disabled(!a.canGoBack()).OnClick(a.goBack)
+			_ = back
+			fwd := shellIconButton(c.Key("nav-forward"), "chevron.right", "前进").Size(28, 28).Disabled(!a.canGoForward()).OnClick(a.goForward)
+			_ = fwd
+		})
 		title := a.page
 		if a.page == "插件" {
 			title = "插件"
 		}
 		if a.page == "搜索" && a.searchedQuery != "" {
-			title = "搜索结果"
+			if a.busy {
+				title = fmt.Sprintf("搜索「%s」", a.searchedQuery)
+			} else {
+				title = fmt.Sprintf("搜索「%s」 · 共 %d 条", a.searchedQuery, len(a.items))
+			}
 		}
-		ui.Text(c, title).FontSize(30).FontWeight(700).TextColor(appleInk)
+		ui.Text(c, title).FontSize(30).FontWeight(700).TextColor(appleInk).Grow(1).MinWidth(0).MaxLines(1)
 	})
 }

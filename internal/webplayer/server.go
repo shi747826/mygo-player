@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"mygo-player/internal/plugins"
 )
 
 // ControlAction is a player UI request handled by the Go host. Boolean values
@@ -217,7 +219,7 @@ func validAction(a ControlAction) bool {
 	switch a.Name {
 	case "previous", "next", "pip":
 		return a.Value == ""
-	case "autoplay", "portrait", "pin", "fullscreen", "windowFullscreen", "danmaku":
+	case "autoplay", "portrait", "pin", "fullscreen", "windowFullscreen", "danmaku", "favorite":
 		return a.Value == "true" || a.Value == "false"
 	case "danmakuPosition":
 		return a.Value == "mega" || a.Value == "full" || a.Value == "half" || a.Value == "top"
@@ -244,16 +246,7 @@ func validState(s videoState) bool {
 func newProxyClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = 15 * time.Second
-	tr.Proxy = func(req *http.Request) (*url.URL, error) {
-		host := req.URL.Hostname()
-		if strings.EqualFold(host, "localhost") {
-			return nil, nil
-		}
-		if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
-			return nil, nil
-		}
-		return http.ProxyFromEnvironment(req)
-	}
+	tr.Proxy = plugins.ProxyFunc
 	return &http.Client{
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {

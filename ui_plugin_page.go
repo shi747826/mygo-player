@@ -132,6 +132,19 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 								if enabled && !selected {
 									button(c.Key("use-plugin-"+m.ID), "使用").Disabled(controlsDisabled).OnClick(func() { a.chooseSource(m.ID) })
 								}
+								moreLabel := "更多"
+								if a.pluginExpandedID == m.ID {
+									moreLabel = "收起"
+								}
+								button(c.Key("more-plugin-"+m.ID), moreLabel).Disabled(controlsDisabled).OnClick(func() {
+									if a.pluginExpandedID == m.ID {
+										a.pluginExpandedID = ""
+										a.pluginConfirmUninstallID = ""
+									} else {
+										a.pluginExpandedID = m.ID
+										a.pluginConfirmUninstallID = ""
+									}
+								})
 								on := enabled
 								sw := ui.Switch(c.Key("switch-plugin-"+m.ID), &on).Disabled(controlsDisabled)
 								if sw.Changed() {
@@ -139,6 +152,95 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 								}
 							})
 						})
+						if a.pluginExpandedID == m.ID {
+							ui.Column(c.Key("plugin-actions-"+m.ID)).FillWidth().Padding(4, 16, 14, 62).Gap(10).Children(func() {
+								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+									button(c.Key("check-update-plugin-"+m.ID), "检查更新").Disabled(controlsDisabled).OnClick(func() {
+										a.checkSinglePluginUpdate(m.ID)
+									})
+									button(c.Key("zip-update-plugin-"+m.ID), "从 ZIP 更新…").Disabled(controlsDisabled).OnClick(func() {
+										a.choosePluginPackageFor(m.ID, false)
+									})
+									linkLabel := "从链接更新…"
+									if a.pluginUpdateID == m.ID {
+										linkLabel = "收起链接"
+									}
+									button(c.Key("link-update-plugin-"+m.ID), linkLabel).Disabled(controlsDisabled).OnClick(func() {
+										if a.pluginUpdateID == m.ID {
+											a.pluginUpdateID = ""
+											a.pluginUpdateLink = ""
+										} else {
+											a.pluginUpdateID = m.ID
+											a.pluginUpdateLink = a.pluginManager.UpdateSource(m.ID)
+										}
+									})
+									if a.pluginManager.UpdateSource(m.ID) != "" {
+										verLabel := "历史版本"
+										if a.pluginVersionBusy[m.ID] {
+											verLabel = "加载版本中…"
+										}
+										button(c.Key("versions-plugin-"+m.ID), verLabel).Disabled(controlsDisabled || a.pluginVersionBusy[m.ID]).OnClick(func() {
+											a.loadPluginVersions(m.ID)
+										})
+									}
+									if a.pluginConfirmUninstallID == m.ID {
+										primaryButton(c.Key("confirm-uninstall-"+m.ID), "确认卸载").Disabled(controlsDisabled).OnClick(func() {
+											a.pluginConfirmUninstallID = ""
+											a.pluginExpandedID = ""
+											a.uninstallPlugin(m.ID)
+										})
+										button(c.Key("cancel-uninstall-"+m.ID), "取消").OnClick(func() {
+											a.pluginConfirmUninstallID = ""
+										})
+									} else {
+										button(c.Key("uninstall-plugin-"+m.ID), "卸载插件").Disabled(controlsDisabled).OnClick(func() {
+											a.pluginConfirmUninstallID = m.ID
+										})
+									}
+								})
+								if a.pluginUpdateID == m.ID {
+									ui.Row(c.Key("link-update-row-"+m.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+										in := ui.TextInput(c.Key("plugin-update-link-"+m.ID), &a.pluginUpdateLink).Grow(1).MinWidth(0).
+											Placeholder("输入 GitHub 仓库或 Release 链接").Label("更新链接")
+										if liquidGlass() {
+											in.Background(ui.RGBA(255, 255, 255, .12)).Radius(14)
+										}
+										primaryButton(c.Key("apply-link-update-"+m.ID), "开始更新").Disabled(controlsDisabled || strings.TrimSpace(a.pluginUpdateLink) == "").OnClick(func() {
+											a.updatePlugin(m.ID, strings.TrimSpace(a.pluginUpdateLink))
+										})
+									})
+								}
+								if a.pluginVersionBusy[m.ID] {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Spinner(c)
+										ui.Text(c, "正在获取历史版本列表…").FontSize(12).TextColor(appleMuted)
+									})
+								} else if errMsg := a.pluginVersionErr[m.ID]; errMsg != "" {
+									ui.Text(c, errMsg).FontSize(12).TextColor(ui.Hex("#ff3b30")).Wrap()
+								} else if versions := a.pluginVersionList[m.ID]; len(versions) > 0 {
+									ui.Column(c.Key("plugin-versions-box-"+m.ID)).FillWidth().Gap(6).Padding(10, 12).Radius(10).
+										Background(appleCanvas).Border(1, appleHairline).Children(func() {
+										ui.Text(c, "选择要切换或回退的版本（当前 v"+m.Version+"）").FontSize(12).TextColor(appleMuted)
+										ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+											for _, rel := range versions {
+												r := rel
+												isCurrent := strings.TrimPrefix(r.Version, "v") == strings.TrimPrefix(m.Version, "v")
+												label := r.Tag
+												if label == "" {
+													label = "v" + r.Version
+												}
+												if isCurrent {
+													label += "（当前）"
+												}
+												button(c.Key("install-ver-"+m.ID+"-"+r.Tag), label).Disabled(controlsDisabled || isCurrent).OnClick(func() {
+													a.installPluginVersion(m.ID, r.Tag)
+												})
+											}
+										})
+									})
+								}
+							})
+						}
 					})
 				}
 			})
@@ -161,6 +263,11 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 					a.showProxySettings = !a.showProxySettings
 				})
 				ui.Spacer(c)
+				checkLabel := "检查更新"
+				if a.checkingAllUpdates {
+					checkLabel = "检查中…"
+				}
+				button(c.Key("check-all-updates"), checkLabel).Disabled(controlsDisabled || a.checkingAllUpdates).OnClick(a.checkAllUpdatesManual)
 				button(c.Key("reload-plugins"), "刷新").Disabled(controlsDisabled).OnClick(a.reloadPlugins)
 			})
 

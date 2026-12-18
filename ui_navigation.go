@@ -105,6 +105,7 @@ func (a *app) submitSearch() {
 	if q == "" {
 		return
 	}
+	a.recordSearchHistory(q)
 	a.navigate("搜索", q)
 }
 func (a *app) clearSearch() {
@@ -129,7 +130,7 @@ func (a *app) shellShortcuts(c *ui.Context) {
 		a.loadPage(a.page, false)
 	})
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.sidebarCollapsed = false; a.searchBox.Focus(c) })
-	if !c.Focused(a.searchBox) && a.page != "插件" {
+	if a.showPlayer && !c.Focused(a.searchBox) && a.page != "插件" {
 		c.OnShortcut(0, ui.KeySpace, func() {
 			if a.player != nil {
 				if a.player.Playing() {
@@ -141,6 +142,14 @@ func (a *app) shellShortcuts(c *ui.Context) {
 		})
 	}
 	c.OnShortcut(0, ui.KeyEscape, func() {
+		if a.playerUpdate.showRestartDialog {
+			a.playerUpdate.showRestartDialog = false
+			return
+		}
+		if a.playerUpdate.errMessage != "" {
+			a.playerUpdate.errMessage = ""
+			return
+		}
 		if a.fullscreenVideo {
 			a.exitFullscreen()
 		} else {
@@ -151,6 +160,12 @@ func (a *app) shellShortcuts(c *ui.Context) {
 
 func (a *app) chooseSource(id string) {
 	if a.pluginManager == nil || id == a.source || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
+		return
+	}
+	if a.page == "搜索" && strings.TrimSpace(a.searchedQuery) != "" {
+		q := strings.TrimSpace(a.searchedQuery)
+		a.rememberRoute(pageRoute{Source: id, Page: "搜索", Query: q})
+		a.switchPluginToPage(id, "搜索", q)
 		return
 	}
 	a.rememberRoute(pageRoute{Source: id, Page: "推荐"})

@@ -68,7 +68,7 @@ func (a *app) syncAccountFavorites() {
 			}
 			a.refreshStore()
 			if a.page == "收藏" {
-				a.items = libraryItems(a.library, "收藏", a.query)
+				a.items = libraryItemsSorted(a.library, "收藏", a.libraryFilter, a.favoriteSort)
 			}
 		})
 	}()

@@ -89,7 +89,10 @@ func (a *app) reservationsView(c *ui.Context) {
 			return
 		}
 
-		ui.Text(c, a.accountProfile.Display()+"的个人预约").FontSize(16).FontWeight(600).TextColor(appleInk).MaxLines(1).MinWidth(0)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, a.accountProfile.Display()+"的个人预约").FontSize(16).FontWeight(600).TextColor(appleInk).MaxLines(1).Grow(1).MinWidth(0)
+			button(c.Key("refresh-reservations"), "刷新").Disabled(a.reservationBusy).OnClick(func() { a.loadReservations() })
+		})
 		if a.reservationBusy {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(12).Children(func() {
 				ui.Spinner(c)
@@ -166,8 +169,21 @@ func (a *app) reservationRow(c *ui.Context, item accountShelfItem) {
 			}
 		})
 		if item.Online && strings.TrimSpace(item.SeriesID) != "" {
-			primaryButton(c, "播放").Label("播放预约 " + title).OnClick(func() {
-				a.selectSeries(catalog.Series{ID: item.SeriesID, Title: title, Cover: item.Cover, Episodes: item.Episodes}, true)
+			series := catalog.Series{ID: item.SeriesID, Title: title, Cover: item.Cover, Episodes: item.Episodes}
+			ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+				primaryButton(c.Key("play-res-"+item.SeriesID), "播放").Label("播放预约 " + title).OnClick(func() {
+					a.selectSeries(series, true)
+				})
+				button(c.Key("episodes-res-"+item.SeriesID), "选集").Label("选集 " + title).OnClick(func() {
+					a.selectSeries(series, false)
+				})
+				favLabel := "收藏"
+				if _, ok := a.library.Favorites[item.SeriesID]; ok {
+					favLabel = "已收藏"
+				}
+				button(c.Key("fav-res-"+item.SeriesID), favLabel).Label("收藏 " + title).OnClick(func() {
+					a.toggleFavorite(series)
+				})
 			})
 		}
 	})

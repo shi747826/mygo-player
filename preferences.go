@@ -28,6 +28,26 @@ type preferences struct {
 	Quality string `json:"quality"`
 	// Proxy 可选手动代理地址（如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080），留空表示跟随系统代理。
 	Proxy string `json:"proxy,omitempty"`
+	// SearchHistory 记录最近最多 15 条本地搜索历史。
+	SearchHistory []string `json:"searchHistory,omitempty"`
+}
+
+func (p preferences) equal(other preferences) bool {
+	if p.Volume != other.Volume || p.Rate != other.Rate || p.Autoplay != other.Autoplay || p.Pinned != other.Pinned ||
+		p.DanmakuEnabled != other.DanmakuEnabled || p.DanmakuPosition != other.DanmakuPosition ||
+		p.DanmakuSize != other.DanmakuSize || p.DanmakuSpeed != other.DanmakuSpeed || p.DanmakuOpacity != other.DanmakuOpacity ||
+		p.Quality != other.Quality || p.Proxy != other.Proxy {
+		return false
+	}
+	if len(p.SearchHistory) != len(other.SearchHistory) {
+		return false
+	}
+	for i := range p.SearchHistory {
+		if p.SearchHistory[i] != other.SearchHistory[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func defaultPreferences() preferences {
@@ -77,6 +97,34 @@ func (p preferences) sanitized() preferences {
 	if proxy := plugins.ParseManualProxy(p.Proxy); proxy != "" {
 		out.Proxy = proxy
 	}
+	out.SearchHistory = sanitizeSearchHistory(p.SearchHistory)
+	return out
+}
+
+func sanitizeSearchHistory(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, min(15, len(in)))
+	for _, raw := range in {
+		q := strings.TrimSpace(raw)
+		if q == "" || len([]rune(q)) > 64 {
+			continue
+		}
+		key := strings.ToLower(q)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, q)
+		if len(out) >= 15 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 
@@ -94,6 +142,7 @@ type preferencesDoc struct {
 	DanmakuOpacity  *int     `json:"danmakuOpacity"`
 	Quality         *string  `json:"quality"`
 	Proxy           *string  `json:"proxy"`
+	SearchHistory   []string `json:"searchHistory"`
 }
 
 func decodePreferences(data []byte) (preferences, error) {
@@ -134,6 +183,9 @@ func decodePreferences(data []byte) (preferences, error) {
 	}
 	if doc.Proxy != nil {
 		p.Proxy = *doc.Proxy
+	}
+	if len(doc.SearchHistory) > 0 {
+		p.SearchHistory = append([]string(nil), doc.SearchHistory...)
 	}
 	return p, nil
 }
@@ -208,8 +260,9 @@ func (a *app) currentPreferences() preferences {
 		Autoplay: a.autoplay, Pinned: a.pinned,
 		DanmakuEnabled: a.danmakuVisible, DanmakuPosition: a.danmakuPosition,
 		DanmakuSize: a.danmakuSize, DanmakuSpeed: a.danmakuSpeed, DanmakuOpacity: a.danmakuOpacity,
-		Quality: quality,
-		Proxy:   a.manualProxy,
+		Quality:       quality,
+		Proxy:         a.manualProxy,
+		SearchHistory: append([]string(nil), a.searchHistory...),
 	}.sanitized()
 }
 
@@ -226,6 +279,7 @@ func (a *app) applyPreferences(p preferences) {
 	}
 	a.manualProxy = p.Proxy
 	a.proxyInput = p.Proxy
+	a.searchHistory = append([]string(nil), p.SearchHistory...)
 	plugins.SetManualProxy(p.Proxy)
 	a.prefsMu.Lock()
 	a.prefsSaved = p
@@ -246,11 +300,11 @@ func (a *app) savePrefs() {
 	next := a.currentPreferences()
 	dir := a.dataDir
 	a.prefsMu.Lock()
-	if !a.prefsDirty && next == a.prefsSaved {
+	if !a.prefsDirty && next.equal(a.prefsSaved) {
 		a.prefsMu.Unlock()
 		return
 	}
-	if a.prefsDirty && next == a.prefsQueued {
+	if a.prefsDirty && next.equal(a.prefsQueued) {
 		a.prefsMu.Unlock()
 		return
 	}
@@ -262,7 +316,7 @@ func (a *app) savePrefs() {
 	a.prefsTimer = time.AfterFunc(600*time.Millisecond, func() {
 		if err := savePreferences(dir, next); err == nil {
 			a.prefsMu.Lock()
-			if a.prefsQueued == next {
+			if a.prefsQueued.equal(next) {
 				a.prefsSaved = next
 				a.prefsDirty = false
 			}
@@ -283,7 +337,7 @@ func (a *app) flushPrefs() {
 		a.prefsTimer.Stop()
 		a.prefsTimer = nil
 	}
-	needWrite := a.prefsDirty || current != a.prefsSaved
+	needWrite := a.prefsDirty || !current.equal(a.prefsSaved)
 	a.prefsMu.Unlock()
 	if !needWrite {
 		return

@@ -14,7 +14,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"mygo-player/internal/plugins"
 )
+
+var coverHTTPClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = plugins.ProxyFunc
+	return &http.Client{Transport: tr}
+}()
 
 const (
 	coverFailureCooldown       = 30 * time.Second
@@ -58,7 +65,7 @@ func (a *app) cover(raw string) *ui.Bitmap {
 		var data []byte
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if e == nil {
-			resp, e := http.DefaultClient.Do(req)
+			resp, e := coverHTTPClient.Do(req)
 			if e == nil {
 				if resp.StatusCode == 200 {
 					data, _ = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
