@@ -47,7 +47,11 @@ func TestWorkerHelper(t *testing.T) {
 		case "Detail":
 			return pluginapi.DetailResult{Series: Series{ID: p.ID, Title: "Third party"}, Episodes: []Episode{{ID: "episode"}}}, nil
 		case "Resolve":
-			return pluginapi.Media{URL: "https://example.invalid/video", Definition: p.Quality, SessionID: "session"}, nil
+			session := "session"
+			if p.Prefetch {
+				session = "prefetch-session"
+			}
+			return pluginapi.Media{URL: "https://example.invalid/video", Definition: p.Quality, SessionID: session}, nil
 		case "Release":
 			return nil, nil
 		case "Danmaku":
@@ -234,6 +238,13 @@ func TestThirdPartyLifecycle(t *testing.T) {
 		t.Fatal(media, err)
 	}
 	if err = c.Release(context.Background(), media.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	prefetchMedia, err := c.ResolvePrefetch(context.Background(), "episode", "HD")
+	if err != nil || prefetchMedia.SessionID != "prefetch-session" || prefetchMedia.Definition != "HD" {
+		t.Fatalf("ResolvePrefetch = (%+v, %v), want prefetch-session", prefetchMedia, err)
+	}
+	if err = c.Release(context.Background(), prefetchMedia.SessionID); err != nil {
 		t.Fatal(err)
 	}
 	cues, err := c.Danmaku(context.Background(), "s", "e")

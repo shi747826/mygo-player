@@ -13,7 +13,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const defaultToastDuration = 2600 * time.Millisecond
+const (
+	defaultToastDuration          = 2600 * time.Millisecond
+	stalePluginPlaybackTempMaxAge = 6 * time.Hour
+)
 
 type toastState struct {
 	message   string
@@ -183,7 +186,95 @@ func inspectPathSize(path string) (fileCount int, totalBytes int64) {
 	return fileCount, totalBytes
 }
 
-func tempCacheTargets(dataDir string) (cacheDir string, coverGlobs []string, pluginTmpFiles []string) {
+// isPluginPlaybackTempDirName reports whether name follows the plugin playback
+// temporary directory convention (<plugin-id>-playback-<suffix>).
+func isPluginPlaybackTempDirName(name string) bool {
+	prefix, suffix, ok := strings.Cut(name, "-playback-")
+	if !ok || prefix == "" || suffix == "" {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLower && !isDigit {
+				return false
+			}
+			continue
+		}
+		if !isLower && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func dirLatestModTime(dir string, fallback time.Time) time.Time {
+	latest := fallback
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+		return nil
+	})
+	return latest
+}
+
+// stalePluginPlaybackTempDirs returns leftover plugin playback temp directories
+// under tempDir whose latest modification time is at least maxAge old, avoiding
+// active playback or prefetch sessions.
+func stalePluginPlaybackTempDirs(tempDir string, now time.Time, maxAge time.Duration) []string {
+	tempDir = strings.TrimSpace(tempDir)
+	if tempDir == "" || maxAge < 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		return nil
+	}
+	var stale []string
+	for _, entry := range entries {
+		if !entry.IsDir() || !isPluginPlaybackTempDirName(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(tempDir, entry.Name())
+		latest := dirLatestModTime(full, info.ModTime())
+		if now.Sub(latest) >= maxAge {
+			stale = append(stale, full)
+		}
+	}
+	return stale
+}
+
+func cleanupStalePluginPlaybackTempDirs(tempDir string, now time.Time, maxAge time.Duration) (removed int, freedBytes int64, err error) {
+	var firstErr error
+	for _, target := range stalePluginPlaybackTempDirs(tempDir, now, maxAge) {
+		c, b := inspectPathSize(target)
+		if rmErr := os.RemoveAll(target); rmErr != nil {
+			if !errors.Is(rmErr, os.ErrNotExist) && firstErr == nil {
+				firstErr = rmErr
+			}
+			continue
+		}
+		removed += c
+		freedBytes += b
+	}
+	return removed, freedBytes, firstErr
+}
+
+func tempCacheTargets(dataDir string) (cacheDir string, tempDirs []string, pluginTmpFiles []string) {
+	return tempCacheTargetsFor(dataDir, os.TempDir(), time.Now())
+}
+
+func tempCacheTargetsFor(dataDir, tempDir string, now time.Time) (cacheDir string, tempDirs []string, pluginTmpFiles []string) {
 	if strings.TrimSpace(dataDir) != "" {
 		cacheDir = filepath.Join(dataDir, "cache")
 		pluginsDir := filepath.Join(dataDir, "plugins")
@@ -199,20 +290,28 @@ func tempCacheTargets(dataDir string) (cacheDir string, coverGlobs []string, plu
 			})
 		}
 	}
-	coverGlobs, _ = filepath.Glob(filepath.Join(os.TempDir(), "hgcover-*"))
-	return cacheDir, coverGlobs, pluginTmpFiles
+	if strings.TrimSpace(tempDir) != "" {
+		coverGlobs, _ := filepath.Glob(filepath.Join(tempDir, "hgcover-*"))
+		tempDirs = append(tempDirs, coverGlobs...)
+		tempDirs = append(tempDirs, stalePluginPlaybackTempDirs(tempDir, now, stalePluginPlaybackTempMaxAge)...)
+	}
+	return cacheDir, tempDirs, pluginTmpFiles
 }
 
 // tempCacheSummary reports the number of files and total bytes in temporary
 // cache locations without touching library.json, preferences.json, or plugin-data/.
 func tempCacheSummary(dataDir string) (fileCount int, totalBytes int64) {
-	cacheDir, coverGlobs, pluginTmpFiles := tempCacheTargets(dataDir)
+	return tempCacheSummaryFor(dataDir, os.TempDir(), time.Now())
+}
+
+func tempCacheSummaryFor(dataDir, tempDir string, now time.Time) (fileCount int, totalBytes int64) {
+	cacheDir, tempDirs, pluginTmpFiles := tempCacheTargetsFor(dataDir, tempDir, now)
 	if cacheDir != "" {
 		c, b := inspectPathSize(cacheDir)
 		fileCount += c
 		totalBytes += b
 	}
-	for _, p := range coverGlobs {
+	for _, p := range tempDirs {
 		c, b := inspectPathSize(p)
 		fileCount += c
 		totalBytes += b
@@ -228,7 +327,11 @@ func tempCacheSummary(dataDir string) (fileCount int, totalBytes int64) {
 // clearTempCache removes temporary cache files and partial plugin downloads
 // without touching library.json, preferences.json, libraries/, or plugin-data/.
 func clearTempCache(dataDir string) (removed int, freedBytes int64, err error) {
-	cacheDir, coverGlobs, pluginTmpFiles := tempCacheTargets(dataDir)
+	return clearTempCacheFor(dataDir, os.TempDir(), time.Now())
+}
+
+func clearTempCacheFor(dataDir, tempDir string, now time.Time) (removed int, freedBytes int64, err error) {
+	cacheDir, tempDirs, pluginTmpFiles := tempCacheTargetsFor(dataDir, tempDir, now)
 	var firstErr error
 	recordErr := func(e error) {
 		if e != nil && !errors.Is(e, os.ErrNotExist) && firstErr == nil {
@@ -253,7 +356,7 @@ func clearTempCache(dataDir string) (removed int, freedBytes int64, err error) {
 		}
 	}
 
-	for _, target := range coverGlobs {
+	for _, target := range tempDirs {
 		c, b := inspectPathSize(target)
 		if rmErr := os.RemoveAll(target); rmErr != nil {
 			recordErr(rmErr)

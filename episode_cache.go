@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,11 +16,36 @@ import (
 )
 
 const (
-	episodeCacheAhead       = 10
-	episodeReadyTTL         = 25 * time.Minute
-	episodeLoopbackReadyTTL = 2 * time.Hour
-	maxBackgroundAttempts   = 5
+	episodeCacheAheadMax      = 10
+	episodeCacheAheadMin      = 2
+	episodeCacheAheadInitial  = 2
+	episodeCacheTargetMinutes = 42.0
+	episodeReadyTTL           = 25 * time.Minute
+	episodeLoopbackReadyTTL   = 2 * time.Hour
+	maxBackgroundAttempts     = 5
 )
+
+// episodeCacheAheadForDuration computes how many upcoming episodes to prefetch
+// from the current episode's duration, targeting ~40-45 minutes of buffered
+// playback. Before the player reports a positive duration, a conservative
+// initial window avoids over-prefetching long-form episodes.
+func episodeCacheAheadForDuration(d time.Duration) int {
+	if d <= 0 {
+		return episodeCacheAheadInitial
+	}
+	epMinutes := d.Minutes()
+	if epMinutes <= 0 || math.IsNaN(epMinutes) || math.IsInf(epMinutes, 0) {
+		return episodeCacheAheadInitial
+	}
+	ahead := int(math.Round(episodeCacheTargetMinutes / epMinutes))
+	if ahead < episodeCacheAheadMin {
+		return episodeCacheAheadMin
+	}
+	if ahead > episodeCacheAheadMax {
+		return episodeCacheAheadMax
+	}
+	return ahead
+}
 
 func isLoopbackMediaURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -108,9 +135,9 @@ func (c *episodeCache) signal() {
 
 func (c *episodeCache) setWindow(ids []string) {
 	c.mu.Lock()
-	evicted := c.setWindowLocked(ids)
+	changed := c.setWindowLocked(ids)
 	c.mu.Unlock()
-	if evicted {
+	if changed {
 		c.notify()
 	}
 	c.signal()
@@ -119,17 +146,17 @@ func (c *episodeCache) setWindow(ids []string) {
 // setWindowLocked excludes the playing episode and releases everything outside
 // the forward window, retaining a foreground request even while it resolves.
 func (c *episodeCache) setWindowLocked(ids []string) bool {
+	changed := !slices.Equal(c.order, ids)
 	c.order = append([]string(nil), ids...)
 	c.wanted = make(map[string]bool, len(ids))
 	for _, id := range ids {
 		c.wanted[id] = true
 	}
-	evicted := false
 	for id, p := range c.ready {
 		if !c.needed(id) {
 			delete(c.ready, id)
 			p.close()
-			evicted = true
+			changed = true
 		}
 	}
 	for id := range c.failures {
@@ -141,7 +168,7 @@ func (c *episodeCache) setWindowLocked(ids []string) bool {
 		c.interrupted = true
 		c.flightCancel()
 	}
-	return evicted
+	return changed
 }
 
 // takeReady atomically claims an already-prepared, non-expired episode and

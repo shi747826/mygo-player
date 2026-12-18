@@ -119,6 +119,8 @@ type app struct {
 	lastSave                                  time.Time
 	episodeCache                              *episodeCache
 	episodeCacheKey                           string
+	episodeCacheAhead                         int
+	episodeDurationKnown                      bool
 	accountProfile                            accountProfile
 	reservations                              []accountShelfItem
 	reservationsLoaded                        bool
@@ -983,10 +985,7 @@ func (a *app) startEpisodeWithMode(s catalog.Series, eps []catalog.Episode, idx 
 	// Foreground and background use the same worker, including an in-flight
 	// preload selected before its Resolve completes.
 	cache := a.ensureEpisodeCache()
-	ahead := 0
-	if a.autoplay {
-		ahead = episodeCacheAhead
-	}
+	ahead := a.currentEpisodeCacheAhead()
 	window := a.episodeWindow(ahead)
 	if prep := cache.takeReady(ep.ID, window); prep != nil {
 		a.preparing = false
@@ -1043,6 +1042,7 @@ func (a *app) beginEpisodeSwitch() {
 	a.observedPlaying = false
 	a.preparing = false
 	a.endedHandled = false
+	a.episodeDurationKnown = false
 }
 
 // retryablePlayback reports whether resolving the same episode once more can
@@ -1148,6 +1148,12 @@ func (a *app) preloadNext() {
 		return
 	}
 	a.ensureEpisodeCache()
+	if !a.episodeDurationKnown && !a.awaitingMedia && a.player.Ready() {
+		if dur := a.player.Duration(); dur > 0 {
+			a.episodeDurationKnown = true
+			a.episodeCacheAhead = episodeCacheAheadForDuration(dur)
+		}
+	}
 	a.updateEpisodeWindow()
 }
 
@@ -1201,11 +1207,40 @@ func (a *app) episodeWindow(ahead int) []string {
 	return ids
 }
 
+func (a *app) currentEpisodeCacheAhead() int {
+	if !a.autoplay {
+		return 0
+	}
+	if a.episodeCacheAhead > 0 {
+		return a.episodeCacheAhead
+	}
+	a.episodeCacheAhead = episodeCacheAheadInitial
+	return a.episodeCacheAhead
+}
+
+// syncEpisodeCacheDuration updates the dynamic prefetch window once the current
+// episode reports its actual duration, avoiding redundant window updates when
+// the computed size is unchanged.
+func (a *app) syncEpisodeCacheDuration(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	a.episodeDurationKnown = true
+	nextAhead := episodeCacheAheadForDuration(d)
+	if nextAhead == a.episodeCacheAhead {
+		return
+	}
+	a.episodeCacheAhead = nextAhead
+	if a.autoplay && a.episodeCache != nil {
+		a.updateEpisodeWindow()
+	}
+}
+
 func (a *app) updateEpisodeWindow() {
 	if a.episodeCache == nil {
 		return
 	}
-	a.episodeCache.setWindow(a.episodeWindow(episodeCacheAhead))
+	a.episodeCache.setWindow(a.episodeWindow(a.currentEpisodeCacheAhead()))
 }
 
 func (a *app) episodeCacheProgress() string {
@@ -1512,6 +1547,8 @@ func (a *app) clearPreloads() {
 		a.episodeCache = nil
 		a.episodeCacheKey = ""
 	}
+	a.episodeCacheAhead = 0
+	a.episodeDurationKnown = false
 }
 
 // enterFullscreen expands only the video to fill the screen: it renders the
@@ -1615,6 +1652,11 @@ func (a *app) advancePlayback() {
 	}
 	if !p.Ready() {
 		return
+	}
+	if !a.episodeDurationKnown {
+		if dur := p.Duration(); dur > 0 {
+			a.syncEpisodeCacheDuration(dur)
+		}
 	}
 	// Each episode owns a new WebView. Give it the keyboard once it has
 	// mounted and is ready, so auto-advance does not require another click.

@@ -53,6 +53,7 @@ func main() {
 	if path != "" {
 		_ = os.Setenv("MYGO_PLAYER_FFMPEG", path)
 	}
+	go cleanupStalePluginPlaybackTempDirs(os.TempDir(), time.Now(), stalePluginPlaybackTempMaxAge)
 	app := newApp(client, nil)
 	app.dataDir = *dir
 	prefs := loadPreferences(*dir)

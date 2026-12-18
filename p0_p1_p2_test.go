@@ -497,6 +497,88 @@ func TestClearTempCache(t *testing.T) {
 	}
 }
 
+func TestCleanupStalePluginPlaybackTempDirs(t *testing.T) {
+	dataDir := t.TempDir()
+	tempDir := t.TempDir()
+	now := time.Now()
+	staleTime := now.Add(-(stalePluginPlaybackTempMaxAge + time.Hour))
+	freshTime := now.Add(-10 * time.Minute)
+
+	mkDirWithFile := func(name, file string, size int, dirMod, fileMod time.Time) string {
+		t.Helper()
+		dir := filepath.Join(tempDir, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if file != "" {
+			fp := filepath.Join(dir, file)
+			if err := os.WriteFile(fp, make([]byte, size), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(fp, fileMod, fileMod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(dir, dirMod, dirMod); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// Stale plugin playback directories that MUST be cleaned up.
+	staleA := mkDirWithFile("alpha-playback-111", "seg.ts", 200, staleTime, staleTime)
+	staleB := mkDirWithFile("beta_2-playback-222", "index.m3u8", 80, staleTime, staleTime)
+
+	// Active/recent playback directories that MUST NOT be deleted.
+	activeDir := mkDirWithFile("alpha-playback-active", "seg.ts", 150, freshTime, freshTime)
+	oldDirFreshFile := mkDirWithFile("beta-playback-busy", "live.ts", 90, staleTime, freshTime)
+
+	// Unrelated directories and regular files that MUST NOT be deleted.
+	unrelatedDir := mkDirWithFile("other-temp-123", "keep.txt", 40, staleTime, staleTime)
+	invalidPrefixDir := mkDirWithFile("UPPER-playback-999", "keep.txt", 40, staleTime, staleTime)
+	regularFile := filepath.Join(tempDir, "alpha-playback-file")
+	if err := os.WriteFile(regularFile, make([]byte, 30), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(regularFile, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+
+	count, totalBytes := tempCacheSummaryFor(dataDir, tempDir, now)
+	if count != 2 || totalBytes != 280 {
+		t.Fatalf("tempCacheSummaryFor = (%d, %d), want (2, 280)", count, totalBytes)
+	}
+
+	removed, freed, err := clearTempCacheFor(dataDir, tempDir, now)
+	if err != nil {
+		t.Fatalf("clearTempCacheFor err = %v", err)
+	}
+	if removed != 2 || freed != 280 {
+		t.Fatalf("clearTempCacheFor = (%d, %d), want (2, 280)", removed, freed)
+	}
+
+	for _, gone := range []string{staleA, staleB} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected stale playback dir %s to be removed, stat err = %v", gone, err)
+		}
+	}
+	for _, keep := range []string{activeDir, oldDirFreshFile, unrelatedDir, invalidPrefixDir, regularFile} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected %s to be preserved, stat err = %v", keep, err)
+		}
+	}
+
+	// Verify startup helper removes another stale dir independently.
+	staleStartup := mkDirWithFile("gamma-playback-333", "chunk.mp4", 128, staleTime, staleTime)
+	rm, fb, err := cleanupStalePluginPlaybackTempDirs(tempDir, now, stalePluginPlaybackTempMaxAge)
+	if err != nil || rm != 1 || fb != 128 {
+		t.Fatalf("cleanupStalePluginPlaybackTempDirs = (%d, %d, %v), want (1, 128, nil)", rm, fb, err)
+	}
+	if _, err := os.Stat(staleStartup); !os.IsNotExist(err) {
+		t.Fatalf("expected startup stale dir %s to be removed, stat err = %v", staleStartup, err)
+	}
+}
+
 func TestEscClosesUpdateModal(t *testing.T) {
 	a := navigationTestApp(t)
 	a.showPlayer = true

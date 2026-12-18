@@ -356,16 +356,16 @@ func TestEpisodeWindowCoversNextTenEpisodes(t *testing.T) {
 		eps[i] = catalog.Episode{ID: "e" + string(rune('a'+i)), Number: i + 1}
 	}
 	a := &app{playingEpisodes: eps, playingEpisode: eps[0]}
-	got := a.episodeWindow(episodeCacheAhead)
+	got := a.episodeWindow(episodeCacheAheadMax)
 	if len(got) != 10 || got[0] != "eb" || got[9] != "ek" {
 		t.Fatalf("window=%v, want eb..ek", got)
 	}
 	a.playingEpisode = eps[20]
-	if got := a.episodeWindow(episodeCacheAhead); len(got) != 4 || got[0] != "ev" || got[3] != "ey" {
+	if got := a.episodeWindow(episodeCacheAheadMax); len(got) != 4 || got[0] != "ev" || got[3] != "ey" {
 		t.Fatalf("tail window=%v, want ev..ey", got)
 	}
 	a.playingEpisode = eps[24]
-	if got := a.episodeWindow(episodeCacheAhead); len(got) != 0 {
+	if got := a.episodeWindow(episodeCacheAheadMax); len(got) != 0 {
 		t.Fatalf("last episode window=%v, want empty", got)
 	}
 }
@@ -507,13 +507,13 @@ func TestEpisodeCacheReadySelectionMovesTenEpisodeWindow(t *testing.T) {
 		eps[i] = catalog.Episode{ID: string(rune('a' + i))}
 	}
 	a := &app{playingEpisodes: eps, playingEpisode: eps[0]}
-	c.setWindow(a.episodeWindow(episodeCacheAhead))
+	c.setWindow(a.episodeWindow(episodeCacheAheadMax))
 	waitCacheStatus(t, c, 10, 10)
 	// Skip from a to d: b and c leave the buffer, d is consumed without Resolve,
 	// and the newly exposed k/l/m tail is prepared with the same serial worker.
 	a.playingEpisode = eps[3]
 	done := make(chan *preparedEpisode, 1)
-	c.selectEpisode(context.Background(), "d", a.episodeWindow(episodeCacheAhead), func(p *preparedEpisode, err error) {
+	c.selectEpisode(context.Background(), "d", a.episodeWindow(episodeCacheAheadMax), func(p *preparedEpisode, err error) {
 		if err != nil {
 			t.Errorf("ready selection: %v", err)
 		}
@@ -596,5 +596,205 @@ func TestResolveQualityOnlyPinsExplicitChoice(t *testing.T) {
 	a.quality = "自动"
 	if got := a.resolveQuality(); got != "" {
 		t.Fatalf("explicit auto resolved as %q", got)
+	}
+}
+
+func TestEpisodeCacheAheadForDuration(t *testing.T) {
+	cases := []struct {
+		name string
+		dur  time.Duration
+		min  int
+		max  int
+	}{
+		{name: "unknown zero", dur: 0, min: 2, max: 3},
+		{name: "negative", dur: -10 * time.Second, min: 2, max: 3},
+		{name: "1 min short", dur: 1 * time.Minute, min: 10, max: 10},
+		{name: "2 min short", dur: 2 * time.Minute, min: 10, max: 10},
+		{name: "9 min mid", dur: 9 * time.Minute, min: 4, max: 5},
+		{name: "10 min mid", dur: 10 * time.Minute, min: 4, max: 5},
+		{name: "20 min long", dur: 20 * time.Minute, min: 2, max: 2},
+		{name: "25 min long", dur: 25 * time.Minute, min: 2, max: 2},
+		{name: "30 min extra long", dur: 30 * time.Minute, min: 1, max: 2},
+		{name: "60 min extra long", dur: 60 * time.Minute, min: 1, max: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := episodeCacheAheadForDuration(tc.dur)
+			if got < tc.min || got > tc.max {
+				t.Fatalf("episodeCacheAheadForDuration(%v) = %d, want [%d, %d]", tc.dur, got, tc.min, tc.max)
+			}
+		})
+	}
+}
+
+func TestDynamicWindowExpandsShrinksAndUpdatesProgress(t *testing.T) {
+	src := newCacheSource()
+	eps := make([]catalog.Episode, 15)
+	for i := range eps {
+		eps[i] = catalog.Episode{ID: string(rune('a' + i)), Number: i + 1}
+	}
+	var changeMu sync.Mutex
+	changes := 0
+	c := newEpisodeCacheWithRetry(context.Background(), src, "", nil, func() {
+		changeMu.Lock()
+		changes++
+		changeMu.Unlock()
+	})
+	defer c.close()
+
+	a := &app{
+		autoplay:        true,
+		playingSeries:   catalog.Series{ID: "s1"},
+		playingEpisodes: eps,
+		playingEpisode:  eps[0],
+		episodeCache:    c,
+	}
+
+	// Before duration is reported, conservative initial window is used.
+	a.updateEpisodeWindow()
+	waitCacheStatus(t, c, episodeCacheAheadInitial, episodeCacheAheadInitial)
+	if got := a.episodeCacheProgress(); got != "缓存 2/2 集" {
+		t.Fatalf("initial progress = %q, want %q", got, "缓存 2/2 集")
+	}
+
+	// Short episode duration arrives -> window expands to 10 and downloads rest.
+	a.syncEpisodeCacheDuration(2 * time.Minute)
+	waitCacheStatus(t, c, 10, 10)
+	if got := a.episodeCacheProgress(); got != "缓存 10/10 集" {
+		t.Fatalf("expanded progress = %q, want %q", got, "缓存 10/10 集")
+	}
+
+	// Repeating the same duration must not churn or trigger extra notifications.
+	changeMu.Lock()
+	before := changes
+	changeMu.Unlock()
+	a.syncEpisodeCacheDuration(2 * time.Minute)
+	time.Sleep(30 * time.Millisecond)
+	changeMu.Lock()
+	after := changes
+	changeMu.Unlock()
+	if after != before {
+		t.Fatalf("unchanged ahead triggered %d extra notifications", after-before)
+	}
+
+	// Switching episode resets duration-known state; reporting a 25-min episode
+	// shrinks the window back to 2 and releases evicted sessions.
+	a.beginEpisodeSwitch()
+	if a.episodeDurationKnown {
+		t.Fatal("beginEpisodeSwitch must reset episodeDurationKnown")
+	}
+	a.syncEpisodeCacheDuration(25 * time.Minute)
+	waitCacheStatus(t, c, 2, 2)
+	if got := a.episodeCacheProgress(); got != "缓存 2/2 集" {
+		t.Fatalf("shrunk progress = %q, want %q", got, "缓存 2/2 集")
+	}
+	for _, id := range []string{"session-d", "session-e", "session-f", "session-g", "session-h", "session-i", "session-j", "session-k"} {
+		waitReleased(t, src, id)
+	}
+
+	// Leaving playback / switching series clears cache and resets dynamic state.
+	a.clearPreloads()
+	if a.episodeCacheAhead != 0 || a.episodeDurationKnown {
+		t.Fatalf("clearPreloads did not reset dynamic state: ahead=%d known=%v", a.episodeCacheAhead, a.episodeDurationKnown)
+	}
+	waitReleased(t, src, "session-b")
+	waitReleased(t, src, "session-c")
+}
+
+type prefetchRecordingSource struct {
+	*cacheSource
+	prefMu        sync.Mutex
+	prefetchCalls []string
+	fgCalls       []string
+}
+
+func (s *prefetchRecordingSource) Resolve(ctx context.Context, id, quality string) (pluginapi.Media, error) {
+	s.prefMu.Lock()
+	s.fgCalls = append(s.fgCalls, id)
+	s.prefMu.Unlock()
+	return s.cacheSource.Resolve(ctx, id, quality)
+}
+
+func (s *prefetchRecordingSource) ResolvePrefetch(ctx context.Context, id, quality string) (pluginapi.Media, error) {
+	s.prefMu.Lock()
+	s.prefetchCalls = append(s.prefetchCalls, id)
+	s.prefMu.Unlock()
+	return s.cacheSource.Resolve(ctx, id, quality)
+}
+
+func TestEpisodeCacheUsesResolvePrefetchAndReleasesOnCancel(t *testing.T) {
+	src := &prefetchRecordingSource{cacheSource: newCacheSource()}
+	src.gates["c"] = make(chan struct{}) // blocks until canceled when window shrinks
+	c := newEpisodeCache(context.Background(), src, "")
+	defer c.close()
+
+	c.setWindow([]string{"b", "c"})
+	waitCacheStarted(t, src.cacheSource, "b")
+	waitCacheStarted(t, src.cacheSource, "c")
+
+	// Shrink window while "c" is in-flight: "c" is canceled and its late session
+	// must be released without leaking.
+	c.setWindow([]string{"b"})
+	waitReleased(t, src.cacheSource, "c-late")
+	waitCacheStatus(t, c, 1, 1)
+
+	// Foreground selection must call Resolve (not ResolvePrefetch).
+	done := make(chan *preparedEpisode, 1)
+	c.selectEpisode(context.Background(), "d", []string{"b"}, func(p *preparedEpisode, err error) {
+		if err != nil {
+			t.Errorf("foreground resolve: %v", err)
+		}
+		done <- p
+	})
+	select {
+	case prep := <-done:
+		prep.close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground resolve timed out")
+	}
+
+	src.prefMu.Lock()
+	prefetchCalls := append([]string(nil), src.prefetchCalls...)
+	fgCalls := append([]string(nil), src.fgCalls...)
+	src.prefMu.Unlock()
+
+	if len(prefetchCalls) != 2 || prefetchCalls[0] != "b" || prefetchCalls[1] != "c" {
+		t.Fatalf("prefetchCalls = %v, want [b c]", prefetchCalls)
+	}
+	if len(fgCalls) != 1 || fgCalls[0] != "d" {
+		t.Fatalf("fgCalls = %v, want [d]", fgCalls)
+	}
+}
+
+func TestPreparedEpisodeLoopbackTTL(t *testing.T) {
+	base := time.Now()
+	for _, raw := range []string{
+		"http://127.0.0.1:18080/session/index.m3u8",
+		"http://localhost:18080/session/index.m3u8",
+	} {
+		p := &preparedEpisode{
+			media:      pluginapi.Media{URL: raw},
+			preparedAt: base,
+		}
+		if p.expired(base.Add(30 * time.Minute)) {
+			t.Fatalf("%s expired at 30m, want 2h loopback TTL", raw)
+		}
+		if p.expired(base.Add(episodeLoopbackReadyTTL - time.Minute)) {
+			t.Fatalf("%s expired before loopback TTL", raw)
+		}
+		if !p.expired(base.Add(episodeLoopbackReadyTTL + time.Minute)) {
+			t.Fatalf("%s did not expire after loopback TTL", raw)
+		}
+	}
+
+	remote := &preparedEpisode{
+		media:      pluginapi.Media{URL: "https://example.invalid/video.mp4"},
+		preparedAt: base,
+	}
+	if remote.expired(base.Add(episodeReadyTTL - time.Minute)) {
+		t.Fatal("remote media expired before episodeReadyTTL")
+	}
+	if !remote.expired(base.Add(episodeReadyTTL + time.Minute)) {
+		t.Fatal("remote media did not expire after episodeReadyTTL")
 	}
 }
