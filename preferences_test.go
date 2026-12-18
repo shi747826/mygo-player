@@ -88,6 +88,13 @@ func TestPreferencesClampOutOfRange(t *testing.T) {
 	if (preferences{Volume: 0}).sanitized().Volume != 0 {
 		t.Fatal("zero volume must stay zero")
 	}
+	// 旧配置中保存的 4× 已超出 3× 上限，应回落为默认值；3× 仍保留。
+	if got := (preferences{Rate: 4}).sanitized().Rate; got != def.Rate {
+		t.Fatalf("rate 4 should be sanitized to default %v, got %v", def.Rate, got)
+	}
+	if got := (preferences{Rate: 3}).sanitized().Rate; got != 3 {
+		t.Fatalf("rate 3 should stay 3, got %v", got)
+	}
 }
 
 func TestPreferencesFilePermissions(t *testing.T) {

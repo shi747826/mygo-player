@@ -355,7 +355,7 @@ func (p *Player) SetRate(rate float64) {
 	if !finite(rate) || rate <= 0 {
 		return
 	}
-	p.command("rate", math.Max(.25, math.Min(rate, 4)))
+	p.command("rate", math.Max(.25, math.Min(rate, 3)))
 }
 func (p *Player) SetVolume(volume float64) {
 	if !finite(volume) {

@@ -193,7 +193,11 @@ get('episode').emit('click');
 const episodeGrid=get('player-menu').children[1];
 assert.equal(episodeGrid.children[0].scrolledTo&&episodeGrid.children[0].scrolledTo.block,'center');
 episodeGrid.children[1].emit('click');assert.equal(action().name,'episode');assert.equal(action().value,'ep-5');
-get('rate').emit('click');get('player-menu').children[6].emit('click');assert.equal(video.playbackRate,2);
+get('rate').emit('click');
+const rateLabels=get('player-menu').children.slice(1).map(el=>el.textContent);
+assert.deepEqual(rateLabels,['0.5×','0.75×','正常 · 1×','1.25×','1.5×','2×','3×']);
+assert.equal(rateLabels.includes('4×'),false);
+get('player-menu').children[6].emit('click');assert.equal(video.playbackRate,2);
 // 音量：悬停展开竖向滑杆，点图标静音，再点恢复。
 get('volume-panel').rect={left:0,top:0,width:58,height:160};
 get('volume-button').rect={left:820,top:600,width:30,height:34};
@@ -235,21 +239,25 @@ assert.equal(get('player-menu').hidden,true);
 get('seek').emit('pointerdown');get('seek').value='500';get('seek').emit('input');get('seek').emit('change');assert.equal(video.currentTime,120);
 const key=k=>{document.emit('keydown',{key:k,target:document.body});document.emit('keyup',{key:k,target:document.body});};
 key('ArrowRight');assert.equal(video.currentTime,125);key('ArrowLeft');assert.equal(video.currentTime,120);key(' ');assert.equal(video.paused,false);
-// 按住右方向键进入 3× 快进（2× 下进入 4×），松开恢复原倍速且不额外跳 5 秒；上报给宿主的倍速始终保持原倍速。
+// 按住右方向键进入 3× 快进，松开恢复原倍速且不额外跳 5 秒；上报给宿主的倍速始终保持原倍速。
 window.playerCommand('rate',1);video.emit('ratechange');
 document.emit('keydown',{key:'ArrowRight',target:document.body});
 for(const [id,timer] of [...timers])if(timer.delay===220){timers.delete(id);timer.fn();}
 video.emit('ratechange');
-assert.equal(video.playbackRate,3);assert.equal(get('speed-toast').classes.has('show'),true);assert.equal(get('rate').textContent,'倍速');
+assert.equal(video.playbackRate,3);assert.equal(get('speed-toast').classes.has('show'),true);assert.equal(get('speed-toast').textContent,'3× 快进中 ››');assert.equal(get('rate').textContent,'倍速');
 document.emit('keyup',{key:'ArrowRight',target:document.body});
 assert.equal(video.playbackRate,1);assert.equal(video.currentTime,120);assert.equal(get('speed-toast').classes.has('show'),false);
-// 2× 播放时长按右方向键进入 4× 快进，失焦自动恢复 2×。
+// 2× 播放时长按右方向键同样进入 3× 快进，失焦自动恢复 2×。
 window.playerCommand('rate',2);assert.equal(video.playbackRate,2);
 document.emit('keydown',{key:'ArrowRight',target:document.body});
 for(const [id,timer] of [...timers])if(timer.delay===220){timers.delete(id);timer.fn();}
-assert.equal(video.playbackRate,4);
+assert.equal(video.playbackRate,3);assert.equal(get('speed-toast').textContent,'3× 快进中 ››');
 window.emit('blur');
 assert.equal(video.playbackRate,2);assert.equal(get('speed-toast').classes.has('show'),false);
+// 超过 3× 的倍速与临时加速请求都会被夹紧到 3×。
+window.playerCommand('rate',4);assert.equal(video.playbackRate,3);
+assert.equal(window.playerBoostRate(4),3);assert.equal(video.playbackRate,3);
+window.playerBoostRate(0);
 window.playerCommand('rate',1);
 // 按住左方向键连续快退，松开即停且不额外回退 5 秒。
 document.emit('keydown',{key:'ArrowLeft',target:document.body});

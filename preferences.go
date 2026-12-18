@@ -74,7 +74,7 @@ func (p preferences) sanitized() preferences {
 	} else if p.Volume == 0 {
 		out.Volume = 0
 	}
-	if p.Rate >= .25 && p.Rate <= 4 {
+	if p.Rate >= .25 && p.Rate <= 3 {
 		out.Rate = p.Rate
 	}
 	out.Autoplay = p.Autoplay

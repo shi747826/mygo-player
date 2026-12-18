@@ -40,7 +40,7 @@ if(ui&&typeof ui.addEventListener==='function'){
      if(typeof requestAnimationFrame==='function')requestAnimationFrame(scroll);else scroll();
    }
   }
-  if(opened==='rate'){const baseRate=typeof window.playerBaseRate==='function'?window.playerBaseRate():video.playbackRate;for(const rate of [.5,.75,1,1.25,1.5,2,3,4])item(menu,rate===1?'正常 · 1×':rate+'×',rate===baseRate,()=>window.playerCommand('rate',rate));}
+  if(opened==='rate'){const baseRate=typeof window.playerBaseRate==='function'?window.playerBaseRate():video.playbackRate;for(const rate of [.5,.75,1,1.25,1.5,2,3])item(menu,rate===1?'正常 · 1×':rate+'×',rate===baseRate,()=>window.playerCommand('rate',rate));}
   if(opened==='settings'){for(const [label,key,name] of [['自动连播','autoplay','autoplay'],['竖屏模式','portrait','portrait'],['窗口置顶','pinned','pin']])item(menu,(config[key]?'✓  ':'')+label,config[key],()=>void action(name,!config[key]));const tips=document.createElement('div');tips.className='menu-shortcuts';tips.textContent='快捷键：空格 播放/暂停 · ←/→ 快退/快进（长按倍速）· ↑/↓ 音量 · M 静音 · D 弹幕 · N/P 切集 · F 全屏';menu.appendChild(tips);}
  }
  // 弹层对齐到触发按钮：水平居中在按钮上方，并限制在窗口内。
@@ -186,8 +186,7 @@ if(ui&&typeof ui.addEventListener==='function'){
  function startHoldRight(){
    if(holdKey!=='ArrowRight'||holdActive)return;
    holdActive=true;clearTimeout(holdTimer);holdTimer=0;
-   const base=typeof window.playerBaseRate==='function'?window.playerBaseRate():(video.playbackRate||1);
-   const fast=base>=2?4:3;
+   const fast=3;
    holdWasPaused=video.paused;
    if(typeof window.playerBoostRate==='function')window.playerBoostRate(fast);else video.playbackRate=fast;
    if(holdWasPaused){try{void video.play();}catch(_){}}

@@ -240,7 +240,7 @@ func validAction(a ControlAction) bool {
 func validState(s videoState) bool {
 	// duration 超出 time.Duration 表示范围时拒绝，避免秒数转换溢出。
 	const maxSeconds = float64(int64(1<<63-1)) / float64(time.Second)
-	return finite(s.Volume) && s.Volume >= 0 && s.Volume <= 1 && finite(s.Rate) && (s.Rate == 0 || (s.Rate >= .25 && s.Rate <= 4)) && s.Sequence > 0 && finite(s.CurrentTime) && finite(s.Duration) && s.CurrentTime >= 0 && s.Duration >= 0 && s.CurrentTime < maxSeconds && s.Duration < maxSeconds && s.ReadyState >= 0 && s.ReadyState <= 4 && s.Error >= 0 && s.Error <= 4 && len(s.ErrorDetail) <= 240 && utf8.ValidString(s.ErrorDetail)
+	return finite(s.Volume) && s.Volume >= 0 && s.Volume <= 1 && finite(s.Rate) && (s.Rate == 0 || (s.Rate >= .25 && s.Rate <= 3)) && s.Sequence > 0 && finite(s.CurrentTime) && finite(s.Duration) && s.CurrentTime >= 0 && s.Duration >= 0 && s.CurrentTime < maxSeconds && s.Duration < maxSeconds && s.ReadyState >= 0 && s.ReadyState <= 4 && s.Error >= 0 && s.Error <= 4 && len(s.ErrorDetail) <= 240 && utf8.ValidString(s.ErrorDetail)
 }
 
 func newProxyClient() *http.Client {
@@ -375,8 +375,8 @@ for(const event of events)video.addEventListener(event,()=>{
   report();
 });
 window.playerBaseRate=()=>desiredRate;
-window.playerBoostRate=rate=>{boostRate=Number.isFinite(rate)&&rate>0?Math.max(.25,Math.min(4,rate)):0;applyRate();return boostRate;};
-window.playerCommand=(command,value)=>{switch(command){case 'play':wantPlay=true;void play();break;case 'pause':wantPlay=false;video.pause();break;case 'seek':video.currentTime=Number.isFinite(video.duration)?Math.min(value,video.duration):value;break;case 'rate':if(Number.isFinite(value)){desiredRate=Math.max(.25,Math.min(4,value));applyRate();}break;case 'volume':video.volume=value;video.muted=value===0;if(value>0){resumeVolume=value;silenced=false;}break;}report();return true;};
+window.playerBoostRate=rate=>{boostRate=Number.isFinite(rate)&&rate>0?Math.max(.25,Math.min(3,rate)):0;applyRate();return boostRate;};
+window.playerCommand=(command,value)=>{switch(command){case 'play':wantPlay=true;void play();break;case 'pause':wantPlay=false;video.pause();break;case 'seek':video.currentTime=Number.isFinite(video.duration)?Math.min(value,video.duration):value;break;case 'rate':if(Number.isFinite(value)){desiredRate=Math.max(.25,Math.min(3,value));applyRate();}break;case 'volume':video.volume=value;video.muted=value===0;if(value>0){resumeVolume=value;silenced=false;}break;}report();return true;};
 // 宿主开始解析下一集时调用：立刻静音并暂停旧片源，保留最后一帧和全屏状态，
 // 同时让未完成的 play() 失效。之后的 playerLoad 换源并恢复声音与播放。
 window.playerBeginSwitch=()=>{if(switching)return true;switching=true;boostRate=0;playToken+=1;if(hls)try{hls.stopLoad();}catch(_){}if(!video.muted){silenced=true;resumeVolume=video.volume;video.muted=true;}try{video.pause();}catch(_){}report();return true;};

@@ -177,10 +177,10 @@ func TestActionValidation(t *testing.T) {
 
 func TestStateVolumeAndRate(t *testing.T) {
 	base := videoState{Sequence: 1, Volume: 1, Rate: 1}
-	if !validState(base) || !validState(videoState{Sequence: 1}) {
+	if !validState(base) || !validState(videoState{Sequence: 1}) || !validState(videoState{Sequence: 1, Volume: 1, Rate: 3}) {
 		t.Fatal("new and legacy states must validate")
 	}
-	for _, pair := range [][2]float64{{-1, 1}, {1.1, 1}, {1, -1}, {1, .1}, {1, 5}} {
+	for _, pair := range [][2]float64{{-1, 1}, {1.1, 1}, {1, -1}, {1, .1}, {1, 4}, {1, 5}} {
 		s := base
 		s.Volume = pair[0]
 		s.Rate = pair[1]
@@ -293,7 +293,7 @@ func TestPlayerCommandsAndState(t *testing.T) {
 	p.Seek(-time.Second)
 	p.SetRate(100)
 	p.SetVolume(100)
-	for _, want := range []string{`window.playerCommand("play",0)`, `window.playerCommand("pause",0)`, `window.playerCommand("seek",0)`, `window.playerCommand("rate",4)`, `window.playerCommand("volume",1)`} {
+	for _, want := range []string{`window.playerCommand("play",0)`, `window.playerCommand("pause",0)`, `window.playerCommand("seek",0)`, `window.playerCommand("rate",3)`, `window.playerCommand("volume",1)`} {
 		if got := <-p.commands; got != want {
 			t.Fatalf("command %q want %q", got, want)
 		}
