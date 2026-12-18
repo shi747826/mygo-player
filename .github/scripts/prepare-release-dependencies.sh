@@ -25,10 +25,32 @@ case "$platform" in
     ;;
 esac
 
-curl --fail --silent --show-error --location --retry 3 --proto '=https' \
-  --output "$output_dir/imageio-ffmpeg.whl" "$wheel_url"
-printf '%s  %s\n' "$wheel_sha256" "$output_dir/imageio-ffmpeg.whl" | shasum -a 256 -c -
-unzip -p "$output_dir/imageio-ffmpeg.whl" "imageio_ffmpeg/binaries/$binary" > "$output_dir/$ffmpeg"
+cache_dir=${MYGO_PLAYER_RELEASE_CACHE_DIR:-}
+wheel_path="$output_dir/imageio-ffmpeg.whl"
+if [[ -n "$cache_dir" ]]; then
+  wheel_cache_dir="$cache_dir/wheels"
+  mkdir -p "$wheel_cache_dir"
+  cached_wheel="$wheel_cache_dir/imageio-ffmpeg-${platform}-${wheel_sha256}.whl"
+  if [[ -f "$cached_wheel" ]] && printf '%s  %s\n' "$wheel_sha256" "$cached_wheel" | shasum -a 256 -c -; then
+    printf 'Reusing cached ffmpeg wheel: %s\n' "$cached_wheel" >&2
+    wheel_path="$cached_wheel"
+  else
+    rm -f "$cached_wheel"
+    tmp_wheel=$(mktemp "$wheel_cache_dir/.imageio-ffmpeg-${platform}-${wheel_sha256}.XXXXXX")
+    trap 'rm -f "${tmp_wheel:-}"' EXIT
+    curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+      --output "$tmp_wheel" "$wheel_url"
+    printf '%s  %s\n' "$wheel_sha256" "$tmp_wheel" | shasum -a 256 -c -
+    mv -f "$tmp_wheel" "$cached_wheel"
+    tmp_wheel=""
+    wheel_path="$cached_wheel"
+  fi
+else
+  curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+    --output "$wheel_path" "$wheel_url"
+  printf '%s  %s\n' "$wheel_sha256" "$wheel_path" | shasum -a 256 -c -
+fi
+unzip -p "$wheel_path" "imageio_ffmpeg/binaries/$binary" > "$output_dir/$ffmpeg"
 chmod 755 "$output_dir/$ffmpeg"
 
 if [[ "$platform" == windows-amd64 ]]; then

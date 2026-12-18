@@ -63,6 +63,12 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/desktop-release" "$RUNNER_TEMP/release-dependencies"
           printf 'MYGO_PLAYER_OUTPUT_DIR=%s\n' "$RUNNER_TEMP/desktop-release" >> "$GITHUB_ENV"
+          if [[ "$PLATFORM" == darwin-arm64 ]]; then
+            cache_dir="${HOME}/.cache/mygo-player-release"
+            mkdir -p "$cache_dir"
+            printf 'MYGO_PLAYER_RELEASE_CACHE_DIR=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+            export MYGO_PLAYER_RELEASE_CACHE_DIR="$cache_dir"
+          fi
           bash .github/scripts/prepare-release-dependencies.sh "$PLATFORM" "$RUNNER_TEMP/release-dependencies"
       - name: Fetch previous release archives for delta updates
         env:
@@ -73,6 +79,12 @@ jobs:
           prev_dir="$RUNNER_TEMP/prev-updates"
           rm -rf "$prev_dir"
           mkdir -p "$prev_dir"
+          cache_dir="${MYGO_PLAYER_RELEASE_CACHE_DIR:-}"
+          prev_cache_dir=""
+          if [[ -n "$cache_dir" ]]; then
+            prev_cache_dir="$cache_dir/prev-updates"
+            mkdir -p "$prev_cache_dir"
+          fi
           current_tag="$GITHUB_REF_NAME"
           prev_specs=""
           tags=$(gh release list --limit 10 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' 2>/dev/null || true)
@@ -82,12 +94,34 @@ jobs:
               continue
             fi
             ver="${tag#v}"
-            dest="$prev_dir/update-${PLATFORM}-${ver}.tar.gz"
-            if gh release download "$tag" --pattern "update-${PLATFORM}.tar.gz" --output "$dest" 2>/dev/null && [[ -s "$dest" ]]; then
-              if [[ -n "$prev_specs" ]]; then
-                prev_specs="${prev_specs};${ver}=${dest}"
+            archive_path=""
+            if [[ -n "$prev_cache_dir" ]]; then
+              cached="$prev_cache_dir/update-${PLATFORM}-${ver}.tar.gz"
+              if [[ -s "$cached" ]] && tar -tzf "$cached" >/dev/null 2>&1; then
+                echo "Cache hit for previous update archive: $cached"
+                archive_path="$cached"
               else
-                prev_specs="${ver}=${dest}"
+                rm -f "$cached"
+                tmp_cached=$(mktemp "$prev_cache_dir/.update-${PLATFORM}-${ver}.XXXXXX")
+                if gh release download "$tag" --pattern "update-${PLATFORM}.tar.gz" --output "$tmp_cached" --clobber 2>/dev/null && [[ -s "$tmp_cached" ]] && tar -tzf "$tmp_cached" >/dev/null 2>&1; then
+                  mv -f "$tmp_cached" "$cached"
+                  echo "Cached previous update archive: $cached"
+                  archive_path="$cached"
+                else
+                  rm -f "$tmp_cached"
+                fi
+              fi
+            else
+              dest="$prev_dir/update-${PLATFORM}-${ver}.tar.gz"
+              if gh release download "$tag" --pattern "update-${PLATFORM}.tar.gz" --output "$dest" 2>/dev/null && [[ -s "$dest" ]]; then
+                archive_path="$dest"
+              fi
+            fi
+            if [[ -n "$archive_path" ]]; then
+              if [[ -n "$prev_specs" ]]; then
+                prev_specs="${prev_specs};${ver}=${archive_path}"
+              else
+                prev_specs="${ver}=${archive_path}"
               fi
               count=$((count + 1))
               if [[ "$count" -ge 3 ]]; then
@@ -144,11 +178,40 @@ jobs:
           unzip -tq "$archive"
           python3 -m json.tool "update-$PLATFORM.json" >/dev/null
           tar -tzf "update-$PLATFORM.tar.gz" >/dev/null
+      - name: Cache current update archive for future deltas
+        if: env.MYGO_PLAYER_RELEASE_CACHE_DIR != ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          prev_cache_dir="$MYGO_PLAYER_RELEASE_CACHE_DIR/prev-updates"
+          mkdir -p "$prev_cache_dir"
+          src="$MYGO_PLAYER_OUTPUT_DIR/update-${PLATFORM}.tar.gz"
+          dest="$prev_cache_dir/update-${PLATFORM}-${version}.tar.gz"
+          tmp_dest=$(mktemp "$prev_cache_dir/.update-${PLATFORM}-${version}.XXXXXX")
+          trap 'rm -f "${tmp_dest:-}"' EXIT
+          cp "$src" "$tmp_dest"
+          tar -tzf "$tmp_dest" >/dev/null
+          mv -f "$tmp_dest" "$dest"
+          tmp_dest=""
+          python3 - "$prev_cache_dir" "$PLATFORM" <<'PY'
+          import glob, os, sys
+          cache_dir, platform = sys.argv[1], sys.argv[2]
+          pattern = os.path.join(cache_dir, f'update-{platform}-*.tar.gz')
+          files = sorted(glob.glob(pattern), key=lambda p: (os.path.getmtime(p), p), reverse=True)
+          for stale in files[5:]:
+              try:
+                  os.remove(stale)
+                  print(f'Removed stale cached archive: {stale}')
+              except OSError as exc:
+                  print(f'Warning: failed to remove {stale}: {exc}', file=sys.stderr)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
           path: ${{ runner.temp }}/desktop-release/*
           if-no-files-found: error
+          compression-level: 0
 
   release:
     needs: package
