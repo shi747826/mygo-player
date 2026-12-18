@@ -57,8 +57,9 @@ type app struct {
 	confirmClearHistory                       bool
 	accountStatusError                        bool
 	searchHistory                             []string
-	detailEpSegment                           int
-	detailEpSegmentSeries                     string
+	detailEpisodeScroll                       ui.ScrollState
+	detailEpisodeScrollPending                bool
+	detailEpisodeScrollSeries                 string
 	aggregatedSearchMode                      bool
 	aggregatedSearchBusy                      bool
 	aggregatedSearchGroups                    []aggregatedSearchGroup
@@ -775,29 +776,15 @@ func (a *app) canGoForward() bool {
 	return len(a.navForward) > 0
 }
 
-const episodeSegmentSize = 30
-
-func episodeSegmentRanges(total int) [][2]int {
-	if total <= 0 {
-		return nil
-	}
-	var out [][2]int
-	for start := 0; start < total; start += episodeSegmentSize {
-		end := min(total, start+episodeSegmentSize)
-		out = append(out, [2]int{start, end})
-	}
-	return out
-}
-
-func (a *app) defaultEpisodeSegment(seriesID string, eps []catalog.Episode) int {
-	if len(eps) <= episodeSegmentSize {
-		return 0
+func (a *app) defaultEpisodeIndex(seriesID string, eps []catalog.Episode) int {
+	if len(eps) == 0 {
+		return -1
 	}
 	// Prefer currently playing episode if same series.
 	if a.playingSeries.ID == seriesID && a.playingEpisode.ID != "" {
 		for i, ep := range eps {
 			if ep.ID == a.playingEpisode.ID {
-				return i / episodeSegmentSize
+				return i
 			}
 		}
 	}
@@ -805,7 +792,7 @@ func (a *app) defaultEpisodeSegment(seriesID string, eps []catalog.Episode) int 
 	if p, ok := a.library.History[seriesID]; ok {
 		for i, ep := range eps {
 			if ep.ID == p.Episode.ID || (p.Episode.Number > 0 && ep.Number == p.Episode.Number) {
-				return i / episodeSegmentSize
+				return i
 			}
 		}
 	}
@@ -832,6 +819,9 @@ func (a *app) selectSeries(s catalog.Series, play bool) {
 	// 才进入播放器。详情只在「选集」路径打开。
 	if !play {
 		a.selected = s
+		a.detailEpisodeScroll = ui.ScrollState{}
+		a.detailEpisodeScrollSeries = s.ID
+		a.detailEpisodeScrollPending = true
 	}
 	a.episodes = nil
 	a.seasons = nil
@@ -901,6 +891,8 @@ func (a *app) selectSeries(s catalog.Series, play bool) {
 			a.seasons = seasons
 			if !play {
 				a.selected = merged
+				a.detailEpisodeScrollSeries = merged.ID
+				a.detailEpisodeScrollPending = true
 			}
 			switch {
 			case merged.ReleaseState == catalog.ReleaseUpcoming:

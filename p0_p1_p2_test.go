@@ -131,23 +131,7 @@ func TestProxyFunc(t *testing.T) {
 	}
 }
 
-func TestEpisodeSegments(t *testing.T) {
-	if got := episodeSegmentRanges(0); got != nil {
-		t.Fatalf("episodeSegmentRanges(0) = %v, want nil", got)
-	}
-	want15 := [][2]int{{0, 15}}
-	if got := episodeSegmentRanges(15); !reflect.DeepEqual(got, want15) {
-		t.Fatalf("episodeSegmentRanges(15) = %v, want %v", got, want15)
-	}
-	want30 := [][2]int{{0, 30}}
-	if got := episodeSegmentRanges(30); !reflect.DeepEqual(got, want30) {
-		t.Fatalf("episodeSegmentRanges(30) = %v, want %v", got, want30)
-	}
-	want75 := [][2]int{{0, 30}, {30, 60}, {60, 75}}
-	if got := episodeSegmentRanges(75); !reflect.DeepEqual(got, want75) {
-		t.Fatalf("episodeSegmentRanges(75) = %v, want %v", got, want75)
-	}
-
+func TestDefaultEpisodeIndex(t *testing.T) {
 	eps := make([]catalog.Episode, 75)
 	for i := range eps {
 		eps[i] = catalog.Episode{ID: fmt.Sprintf("ep-%d", i+1), Number: i + 1}
@@ -160,30 +144,200 @@ func TestEpisodeSegments(t *testing.T) {
 	a := newApp(client, nil)
 	defer a.cancel()
 
-	// No playing or history -> segment 0.
-	if seg := a.defaultEpisodeSegment("s1", eps); seg != 0 {
-		t.Fatalf("default segment without history = %d, want 0", seg)
+	if idx := a.defaultEpisodeIndex("s1", nil); idx != -1 {
+		t.Fatalf("defaultEpisodeIndex empty = %d, want -1", idx)
 	}
 
-	// History in segment 1 (episode 45, index 44) -> segment 1.
+	// No playing or history -> index 0.
+	if idx := a.defaultEpisodeIndex("s1", eps); idx != 0 {
+		t.Fatalf("defaultEpisodeIndex without history = %d, want 0", idx)
+	}
+
+	// History episode (episode 45, index 44).
 	a.library.History = map[string]catalog.Progress{
 		"s1": {Series: catalog.Series{ID: "s1"}, Episode: catalog.Episode{ID: "ep-45", Number: 45}},
 	}
-	if seg := a.defaultEpisodeSegment("s1", eps); seg != 1 {
-		t.Fatalf("default segment from history = %d, want 1", seg)
+	if idx := a.defaultEpisodeIndex("s1", eps); idx != 44 {
+		t.Fatalf("defaultEpisodeIndex from history = %d, want 44", idx)
 	}
 
-	// Playing episode in segment 2 (episode 65, index 64) takes precedence over history.
+	// History fallback by episode number when ID changed.
+	a.library.History["s1"] = catalog.Progress{
+		Series:  catalog.Series{ID: "s1"},
+		Episode: catalog.Episode{ID: "old-id", Number: 32},
+	}
+	if idx := a.defaultEpisodeIndex("s1", eps); idx != 31 {
+		t.Fatalf("defaultEpisodeIndex from history number = %d, want 31", idx)
+	}
+
+	// Playing another series still falls back to this series's history.
+	a.playingSeries = catalog.Series{ID: "other"}
+	a.playingEpisode = catalog.Episode{ID: "ep-70", Number: 70}
+	if idx := a.defaultEpisodeIndex("s1", eps); idx != 31 {
+		t.Fatalf("defaultEpisodeIndex playing other series = %d, want 31", idx)
+	}
+
+	// Playing episode in the same series (episode 65, index 64) takes precedence over history.
 	a.playingSeries = catalog.Series{ID: "s1"}
 	a.playingEpisode = catalog.Episode{ID: "ep-65", Number: 65}
-	if seg := a.defaultEpisodeSegment("s1", eps); seg != 2 {
-		t.Fatalf("default segment from playing episode = %d, want 2", seg)
+	if idx := a.defaultEpisodeIndex("s1", eps); idx != 64 {
+		t.Fatalf("defaultEpisodeIndex from playing episode = %d, want 64", idx)
+	}
+}
+
+func TestDetailEpisodesNoPaginationAndAutoScroll(t *testing.T) {
+	makeEps := func(n int) []catalog.Episode {
+		eps := make([]catalog.Episode, n)
+		for i := range eps {
+			eps[i] = catalog.Episode{ID: fmt.Sprintf("ep-%d", i+1), Number: i + 1}
+		}
+		return eps
+	}
+	newTestApp := func(t *testing.T) *app {
+		t.Helper()
+		client, err := catalog.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := newApp(client, nil)
+		t.Cleanup(a.cancel)
+		return a
 	}
 
-	// Short list (<=30) always returns 0.
-	if seg := a.defaultEpisodeSegment("s1", eps[:25]); seg != 0 {
-		t.Fatalf("default segment for <=30 eps = %d, want 0", seg)
-	}
+	t.Run("all episodes rendered without segment pagination", func(t *testing.T) {
+		a := newTestApp(t)
+		a.selected = catalog.Series{ID: "s-all", Title: "全集展示"}
+		a.episodes = makeEps(75)
+		tt := ui.NewTester(a.view, 1280, 820)
+		if tt.HasText("1-30") || tt.HasText("31-60") {
+			t.Fatalf("segment pagination buttons should be removed")
+		}
+		if !tt.HasText("1") || !tt.HasText("31") || !tt.HasText("75") {
+			t.Fatalf("expected all 75 episodes to be rendered without 30-episode truncation")
+		}
+		if a.detailEpisodeScroll.Y != 0 {
+			t.Fatalf("new series without history should start at top, got Y=%v", a.detailEpisodeScroll.Y)
+		}
+	})
+
+	t.Run("auto scrolls to playing episode and does not hijack manual scroll", func(t *testing.T) {
+		a := newTestApp(t)
+		eps := makeEps(100)
+		a.selected = catalog.Series{ID: "s-play", Title: "正在播放剧"}
+		a.playingSeries = a.selected
+		a.playingEpisode = eps[55] // episode 56
+		a.episodes = eps
+
+		tt := ui.NewTester(a.view, 1280, 720)
+		if a.detailEpisodeScroll.MaxY <= 0 {
+			t.Fatalf("expected scrollable episode list, got MaxY=%v", a.detailEpisodeScroll.MaxY)
+		}
+		autoY := a.detailEpisodeScroll.Y
+		if autoY <= 0 || autoY >= a.detailEpisodeScroll.MaxY {
+			t.Fatalf("expected auto scroll into middle range (0, %v), got Y=%v", a.detailEpisodeScroll.MaxY, autoY)
+		}
+		if r, ok := tt.Find("56"); !ok || r.Y < 0 || r.Y+r.H > 720 {
+			t.Fatalf("playing episode 56 should be visible in viewport, ok=%v rect=%+v", ok, r)
+		}
+
+		// Subsequent frames keep the same position and do not re-trigger.
+		tt.Frame()
+		if a.detailEpisodeScroll.Y != autoY {
+			t.Fatalf("scroll Y drifted on next frame: got %v, want %v", a.detailEpisodeScroll.Y, autoY)
+		}
+
+		// User manually scrolls upward: must NOT be pulled back to autoY.
+		tt.Move(1130, 500)
+		tt.Scroll(1130, 500, 0, -180)
+		manualY := a.detailEpisodeScroll.Y
+		if manualY >= autoY {
+			t.Fatalf("expected manual upward scroll to reduce Y from %v, got %v", autoY, manualY)
+		}
+		tt.Frame()
+		tt.Frame()
+		if a.detailEpisodeScroll.Y != manualY {
+			t.Fatalf("manual scroll was hijacked: got %v, want %v", a.detailEpisodeScroll.Y, manualY)
+		}
+	})
+
+	t.Run("auto scrolls to history episode when not playing", func(t *testing.T) {
+		a := newTestApp(t)
+		eps := makeEps(100)
+		a.selected = catalog.Series{ID: "s-hist", Title: "历史记录剧"}
+		a.library.History = map[string]catalog.Progress{
+			"s-hist": {Series: a.selected, Episode: eps[63]}, // episode 64
+		}
+		a.episodes = eps
+
+		tt := ui.NewTester(a.view, 1280, 720)
+		if a.detailEpisodeScroll.Y <= 0 || a.detailEpisodeScroll.Y > a.detailEpisodeScroll.MaxY {
+			t.Fatalf("expected auto scroll to history episode within (0, %v], got Y=%v", a.detailEpisodeScroll.MaxY, a.detailEpisodeScroll.Y)
+		}
+		if r, ok := tt.Find("64"); !ok || r.Y < 0 || r.Y+r.H > 720 {
+			t.Fatalf("history episode 64 should be visible in viewport, ok=%v rect=%+v", ok, r)
+		}
+	})
+
+	t.Run("boundary clamps last episode to MaxY", func(t *testing.T) {
+		a := newTestApp(t)
+		eps := makeEps(100)
+		a.selected = catalog.Series{ID: "s-end", Title: "末集剧"}
+		a.playingSeries = a.selected
+		a.playingEpisode = eps[len(eps)-1] // episode 100
+		a.episodes = eps
+
+		tt := ui.NewTester(a.view, 1280, 720)
+		if a.detailEpisodeScroll.MaxY <= 0 {
+			t.Fatalf("expected MaxY > 0, got %v", a.detailEpisodeScroll.MaxY)
+		}
+		if a.detailEpisodeScroll.Y != a.detailEpisodeScroll.MaxY {
+			t.Fatalf("last episode scroll Y = %v, want clamped MaxY=%v", a.detailEpisodeScroll.Y, a.detailEpisodeScroll.MaxY)
+		}
+		if r, ok := tt.Find("100"); !ok || r.Y < 0 || r.Y+r.H > 720 {
+			t.Fatalf("last episode 100 should be visible in viewport, ok=%v rect=%+v", ok, r)
+		}
+	})
+
+	t.Run("async episode arrival triggers auto scroll once and reopening re-triggers", func(t *testing.T) {
+		a := newTestApp(t)
+		eps := makeEps(100)
+		a.selected = catalog.Series{ID: "s-async", Title: "异步加载剧"}
+		a.playingSeries = a.selected
+		a.playingEpisode = eps[47] // episode 48
+		a.detailBusy = true
+		a.episodes = nil
+
+		// Frame 1: loading state, no episodes yet.
+		tt := ui.NewTester(a.view, 1280, 720)
+		if !a.detailEpisodeScrollPending {
+			t.Fatalf("scroll should remain pending while episodes are still loading")
+		}
+		if a.detailEpisodeScroll.Y != 0 {
+			t.Fatalf("loading state should stay at Y=0, got %v", a.detailEpisodeScroll.Y)
+		}
+
+		// Frame 2: episodes arrive asynchronously.
+		a.detailBusy = false
+		a.episodes = eps
+		tt.Frame()
+		if a.detailEpisodeScrollPending {
+			t.Fatalf("scroll pending flag should be cleared after episodes arrive")
+		}
+		firstY := a.detailEpisodeScroll.Y
+		if firstY <= 0 {
+			t.Fatalf("expected auto scroll after async arrival, got Y=%v", firstY)
+		}
+
+		// Close detail pane, advance playing episode, then reopen same series.
+		a.selected = catalog.Series{}
+		tt.Frame()
+		a.playingEpisode = eps[87] // episode 88
+		a.selected = a.playingSeries
+		tt.Frame()
+		if a.detailEpisodeScroll.Y <= firstY {
+			t.Fatalf("reopening same series at later episode should scroll further down: got %v, prev %v", a.detailEpisodeScroll.Y, firstY)
+		}
+	})
 }
 
 func TestSearchHistory(t *testing.T) {

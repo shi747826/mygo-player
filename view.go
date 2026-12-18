@@ -107,7 +107,10 @@ func (a *app) view(c *ui.Context) {
 					a.footer(c)
 				}
 			})
-			if a.selected.ID != "" && !a.portrait {
+			if a.selected.ID == "" {
+				a.detailEpisodeScrollSeries = ""
+				a.detailEpisodeScrollPending = false
+			} else if !a.portrait {
 				a.detailView(c)
 			}
 			if !a.portrait {
@@ -596,47 +599,22 @@ func (a *app) detailView(c *ui.Context) {
 				ui.Text(c, a.detailMessage).FontSize(12).TextColor(appleMuted).Wrap()
 			})
 		}
-		ranges := episodeSegmentRanges(len(a.episodes))
-		if a.detailEpSegmentSeries != a.selected.ID && len(a.episodes) > 0 {
-			a.detailEpSegmentSeries = a.selected.ID
-			a.detailEpSegment = a.defaultEpisodeSegment(a.selected.ID, a.episodes)
+		if a.detailEpisodeScrollSeries != a.selected.ID {
+			a.detailEpisodeScroll = ui.ScrollState{}
+			a.detailEpisodeScrollSeries = a.selected.ID
+			a.detailEpisodeScrollPending = true
 		}
-		if a.detailEpSegment >= len(ranges) {
-			a.detailEpSegment = 0
+		scrollTargetIdx := -1
+		if a.detailEpisodeScrollPending && len(a.episodes) > 0 {
+			scrollTargetIdx = a.defaultEpisodeIndex(a.selected.ID, a.episodes)
+			if scrollTargetIdx <= 0 {
+				a.detailEpisodeScroll.Y = 0
+			}
+			a.detailEpisodeScrollPending = false
 		}
-		if len(ranges) > 1 {
-			ui.ScrollHorizontal(c.Key("ep-segments-" + a.selected.ID)).FillWidth().Height(32).Shrink(0).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					for segIdx, rg := range ranges {
-						si := segIdx
-						startNum := a.episodes[rg[0]].Number
-						endNum := a.episodes[rg[1]-1].Number
-						segLabel := fmt.Sprintf("%d-%d", startNum, endNum)
-						active := si == a.detailEpSegment
-						bg := appleParchment
-						tc := appleInk
-						if active {
-							bg = appleBlue
-							tc = appleSurface
-						}
-						btn := button(c.Key(fmt.Sprintf("ep-seg-%d", si)), segLabel).Height(26).Radius(13).Padding(0, 10).FontSize(11.5).Background(bg).TextColor(tc).OnClick(func() {
-							a.detailEpSegment = si
-						})
-						if liquidGlass() {
-							glassControl(btn, active).TextColor(appleInk).Radius(13)
-						}
-					}
-				})
-			})
-		}
-		epStart, epEnd := 0, len(a.episodes)
-		if len(ranges) > 1 {
-			epStart, epEnd = ranges[a.detailEpSegment][0], ranges[a.detailEpSegment][1]
-		}
-		ui.Scroll(c.Key(fmt.Sprintf("%s-episodes-%d", a.selected.ID, a.detailEpSegment))).Grow(1).MinHeight(0).Children(func() {
+		ui.Scroll(c.Key(a.selected.ID + "-episodes")).Grow(1).MinHeight(0).TrackScroll(&a.detailEpisodeScroll).Children(func() {
 			ui.Grid(c).Columns(4).Gap(8).FillWidth().Children(func() {
-				for i := epStart; i < epEnd; i++ {
-					ep := a.episodes[i]
+				for i, ep := range a.episodes {
 					idx := i
 					isPlaying := ep.ID == a.playingEpisode.ID
 					isLastWatched := hasHist && !isPlaying && (ep.ID == hist.Episode.ID || (hist.Episode.Number > 0 && ep.Number == hist.Episode.Number))
@@ -655,6 +633,9 @@ func (a *app) detailView(c *ui.Context) {
 					}
 					if liquidGlass() {
 						glassControl(choice, isPlaying || isLastWatched).TextColor(appleInk).Radius(12)
+					}
+					if idx == scrollTargetIdx && scrollTargetIdx > 0 {
+						choice.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
 					}
 				}
 			})
