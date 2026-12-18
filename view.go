@@ -103,9 +103,6 @@ func (a *app) view(c *ui.Context) {
 				} else {
 					a.catalogView(c)
 				}
-				if !a.portrait {
-					a.footer(c)
-				}
 			})
 			if a.selected.ID == "" {
 				a.detailEpisodeScrollSeries = ""
@@ -886,69 +883,6 @@ func (a *app) changeQuality() {
 			return
 		}
 	}
-}
-func (a *app) footer(c *ui.Context) {
-	if a.player == nil && !a.preparing && a.playMessage == "" {
-		return
-	}
-	bar := ui.Column(c).FillWidth().Background(appleCanvas).BorderWidth(.5, 0, 0, 0).BorderColor(appleHairline)
-	if liquidGlass() {
-		bar.Margin(0, 18, 12, 18).Radius(24)
-		glassLightBar(bar)
-	}
-	bar.Children(func() {
-		if a.player != nil {
-			dur := a.player.Duration().Seconds()
-			pos := a.player.Position().Seconds()
-			if dur > 0 {
-				ratio := float32(pos / dur)
-				if ratio < 0 {
-					ratio = 0
-				} else if ratio > 1 {
-					ratio = 1
-				}
-				ui.Box(c.Key("footer-progress-track")).FillWidth().Height(2.5).Background(appleHairline).Children(func() {
-					ui.Box(c).FillHeight().WidthPercent(ratio * 100).Background(appleBlue)
-				})
-			}
-		}
-		ui.Row(c).FillWidth().Height(72).Padding(10, 24).Gap(12).AlignItems(ui.Center).Children(func() {
-			info := ui.ButtonBase(c.Key("footer-open-player")).Grow(1).MinWidth(0).Justify(ui.Start).AlignItems(ui.Center).
-				Border(0, ui.Transparent).Background(ui.Transparent).Cursor(ui.CursorPointer).Label("展开播放页").OnClick(a.openPlayerView)
-			info.Children(func() {
-				ui.Row(c).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(38, 52).Shrink(0).Radius(5).Background(appleSurface).Center().Children(func() {
-						if b := a.cover(a.playingSeries.Cover); b != nil {
-							ui.Image(c, b).Fill().Fit(ui.Cover).Radius(5)
-						} else {
-							symbol(c, "play.rectangle", 22, appleMuted)
-						}
-					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-						ui.Text(c, a.playingSeries.Title).FontSize(13).FontWeight(600).TextColor(appleInk).SingleLine()
-						ui.Text(c, fmt.Sprintf("%s · 第 %d 集", a.sourceDisplayName(), a.playingEpisode.Number)).FontSize(12).TextColor(appleMuted).SingleLine()
-					})
-				})
-			})
-			if a.player != nil {
-				shellIconButton(c.Key("footer-prev"), "backward.end.fill", "上一集").Disabled(!a.canJump(-1)).OnClick(func() { a.jump(-1) })
-				icon := "play.fill"
-				if a.player.Playing() {
-					icon = "pause.fill"
-				}
-				shellIconButton(c.Key("footer-play-pause"), icon, "播放或暂停").OnClick(func() {
-					if a.player.Playing() {
-						a.player.Pause()
-					} else {
-						a.player.Play()
-					}
-				})
-				shellIconButton(c.Key("footer-next"), "forward.end.fill", "下一集").Disabled(!a.canJump(1)).OnClick(func() { a.jump(1) })
-			}
-			shellIconButton(c, "arrow.up.left.and.arrow.down.right", "打开正在播放").Disabled(a.showPlayer).OnClick(a.openPlayerView)
-			shellIconButton(c, "xmark", "停止播放").OnClick(func() { a.stopPlayer(); a.playID++; a.playMessage = "" })
-		})
-	})
 }
 func clock(v float64) string {
 	if !validPosition(v) {

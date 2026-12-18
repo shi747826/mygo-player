@@ -174,19 +174,7 @@ func (a *app) chooseSource(id string) {
 
 func (a *app) leavePlayer() {
 	a.showPlayer = false
-	if a.player != nil {
-		a.player.Pause()
-		a.saveProgress()
-	}
-	a.clearPreloads()
+	a.stopPlayer()
+	a.playMessage = ""
 	a.setPortrait(false)
-}
-
-func (a *app) openPlayerView() {
-	if a.player == nil {
-		return
-	}
-	a.showPlayer = true
-	a.playerFocusPending = true
-	a.preloadNext()
 }

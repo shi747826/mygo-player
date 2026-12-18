@@ -72,7 +72,7 @@ func reservationScheduleText(raw string) string {
 }
 
 // reservationsView displays only the signed-in account's own reservations.
-// The surrounding page already supplies navigation, a header and a footer.
+// The surrounding page already supplies navigation and a header.
 func (a *app) reservationsView(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().Padding(0, 24, 12, 24).Gap(14).MinHeight(0).Children(func() {
 		if !a.sourceHas("reservations") {

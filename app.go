@@ -269,13 +269,7 @@ func (a *app) loadPage(page string, more bool) {
 	a.prefetchY = 0
 	a.prefetchGen++
 	a.listScroll = ui.ScrollState{}
-	a.clearPreloads()
-	a.showPlayer = false
-	if a.player != nil {
-		a.player.Pause()
-		a.saveProgress()
-	}
-	a.setPortrait(false)
+	a.leavePlayer()
 	if a.detailCancel != nil {
 		a.detailCancel()
 	}

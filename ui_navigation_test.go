@@ -180,3 +180,23 @@ func TestBackClosesVideoBeforeNavigation(t *testing.T) {
 		t.Fatal("back skipped the detail panel")
 	}
 }
+
+// The bottom mini-player footer has been removed; playback chrome must not
+// appear below the player stage or below the library view.
+func TestNoFooterMiniPlayerRendered(t *testing.T) {
+	for _, showPlayer := range []bool{true, false} {
+		a := navigationTestApp(t)
+		a.showPlayer = showPlayer
+		a.preparing = true
+		a.playMessage = "正在准备视频…"
+		a.playingSeries = catalog.Series{ID: "s1", Title: "短剧甲"}
+		a.playingEpisode = catalog.Episode{ID: "e1", Number: 1}
+
+		tt := ui.NewTester(a.view, 1280, 820)
+		for _, label := range []string{"展开播放页", "打开正在播放", "停止播放", "播放或暂停"} {
+			if tt.Click(label) == nil {
+				t.Fatalf("showPlayer=%v: unexpected footer control %q rendered", showPlayer, label)
+			}
+		}
+	}
+}

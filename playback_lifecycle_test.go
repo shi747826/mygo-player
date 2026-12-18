@@ -146,3 +146,42 @@ func TestAdvancePlaybackWaitsForUnissuedSwitch(t *testing.T) {
 		t.Fatal("advancePlayback consumed state before a switch was issued")
 	}
 }
+
+// Returning to the library stops active playback resources, clears preparing
+// errors, and releases the active media session so nothing stays alive hidden.
+func TestLeavePlayerReleasesMediaAndClearsState(t *testing.T) {
+	a := newLifecycleApp(t)
+	source := &releaseRecorder{called: make(chan string, 2)}
+	a.showPlayer = true
+	a.playID = 5
+	a.preparing = true
+	a.playMessage = "正在准备视频…"
+	a.awaitingMedia = true
+	a.switchIssued = true
+	a.switchingEpisode = true
+	a.activeMedia = &preparedEpisode{media: pluginapi.Media{SessionID: "active-1"}, source: source}
+
+	a.leavePlayer()
+
+	if a.showPlayer {
+		t.Fatal("leavePlayer kept showPlayer=true")
+	}
+	if a.playID <= 5 {
+		t.Fatalf("playID=%d, want it bumped", a.playID)
+	}
+	if a.preparing || a.playMessage != "" || a.awaitingMedia || a.switchIssued || a.switchingEpisode {
+		t.Fatalf("stale state survived leavePlayer: preparing=%v msg=%q awaiting=%v issued=%v switching=%v",
+			a.preparing, a.playMessage, a.awaitingMedia, a.switchIssued, a.switchingEpisode)
+	}
+	if a.activeMedia != nil {
+		t.Fatal("leavePlayer did not clear activeMedia")
+	}
+	select {
+	case id := <-source.called:
+		if id != "active-1" {
+			t.Fatalf("released %q, want active-1", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("active media session was not released on leavePlayer")
+	}
+}

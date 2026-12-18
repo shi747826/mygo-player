@@ -89,15 +89,3 @@ func glassField(e ui.Element) ui.Element {
 	return e.Background(ui.Transparent).
 		Material(glass.Glass{Native: true, Style: glass.Clear, Tint: tint})
 }
-
-func glassLightBar(e ui.Element) ui.Element {
-	if !liquidGlass() {
-		return e
-	}
-	tint := ui.RGBA(255, 255, 255, .06)
-	if isDarkThemeActive() {
-		tint = ui.RGBA(18, 18, 22, .34)
-	}
-	return e.Background(ui.Transparent).Border(0, ui.Transparent).
-		Material(glass.Glass{Native: true, Style: glass.Clear, Tint: tint})
-}
