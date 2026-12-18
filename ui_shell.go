@@ -195,8 +195,20 @@ func (a *app) musicSidebar(c *ui.Context) {
 	})
 }
 
-// Window controls remain native; this transparent drag region reserves their
-// actual platform insets instead of adding a second application toolbar.
+func (a *app) pageTitle() string {
+	title := a.page
+	if a.page == "搜索" && a.searchedQuery != "" {
+		if a.busy {
+			return fmt.Sprintf("搜索「%s」", a.searchedQuery)
+		}
+		return fmt.Sprintf("搜索「%s」 · 共 %d 条", a.searchedQuery, len(a.items))
+	}
+	return title
+}
+
+// Window controls remain native; this unified top bar combines the source
+// switcher, sidebar toggle, page title, and window drag area on the same row
+// as the platform titlebar insets.
 func (a *app) windowControls(c *ui.Context) {
 	bar := c.TitleBar()
 	height := max(float32(40), bar.Height)
@@ -206,40 +218,37 @@ func (a *app) windowControls(c *ui.Context) {
 		if bar.Left > 0 {
 			width = min(width, max(float32(64), musicSidebarWidth-bar.Left-48))
 		}
-		ui.Box(c).Width(width).Children(func() { a.sourceSwitcher(c) })
-		ui.Box(c).Width(4)
+		ui.Box(c).Width(width).Shrink(0).Children(func() { a.sourceSwitcher(c) })
+		ui.Box(c).Width(4).Shrink(0)
 		label := "收起侧栏"
 		if a.sidebarCollapsed {
 			label = "展开侧栏"
 		}
 		shellIconButton(c.Key("sidebar-toggle"), "sidebar.left", label).Size(28, 28).OnClick(func() { a.sidebarCollapsed = !a.sidebarCollapsed })
-		ui.Spacer(c)
-		a.topRightUpdateControl(c)
+
+		titleGap := float32(12)
+		if !a.sidebarCollapsed {
+			sidebarRight := float32(musicSidebarWidth)
+			if liquidGlass() {
+				sidebarRight += 10
+			}
+			leftEnd := bar.Left + 8 + width + 4 + 28
+			titleGap = max(titleGap, sidebarRight+18-leftEnd)
+		}
+		ui.Box(c).Width(titleGap).Shrink(0)
+
+		ui.Text(c, a.pageTitle()).FontSize(16).FontWeight(600).TextColor(appleInk).Grow(1).MinWidth(0).SingleLine().IgnoreInput(true)
+
+		if a.hasPlayerUpdate() {
+			ui.Box(c).Width(8).Shrink(0)
+			a.topRightUpdateControl(c)
+		}
 	})
 }
 
-// Page headings belong to the white content surface, without a toolbar or
-// source subtitle between the window edge and the catalog.
+// musicHeader reserves the unified top titlebar height so the right-side
+// content column starts directly beneath windowControls without extra padding.
 func (a *app) musicHeader(c *ui.Context) {
-	top := max(float32(52), c.TitleBar().Height+12)
-	ui.Row(c).FillWidth().Padding(top, 28, 16, 28).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Row(c.Key("nav-history-buttons")).Gap(2).Shrink(0).AlignItems(ui.Center).Children(func() {
-			back := shellIconButton(c.Key("nav-back"), "chevron.left", "后退").Size(28, 28).Disabled(!a.canGoBack()).OnClick(a.goBack)
-			_ = back
-			fwd := shellIconButton(c.Key("nav-forward"), "chevron.right", "前进").Size(28, 28).Disabled(!a.canGoForward()).OnClick(a.goForward)
-			_ = fwd
-		})
-		title := a.page
-		if a.page == "插件" {
-			title = "插件"
-		}
-		if a.page == "搜索" && a.searchedQuery != "" {
-			if a.busy {
-				title = fmt.Sprintf("搜索「%s」", a.searchedQuery)
-			} else {
-				title = fmt.Sprintf("搜索「%s」 · 共 %d 条", a.searchedQuery, len(a.items))
-			}
-		}
-		ui.Text(c, title).FontSize(30).FontWeight(700).TextColor(appleInk).Grow(1).MinWidth(0).MaxLines(1)
-	})
+	top := max(float32(40), c.TitleBar().Height) + 6
+	ui.Box(c.Key("content-titlebar-spacer")).FillWidth().Height(top).Shrink(0)
 }

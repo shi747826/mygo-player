@@ -20,7 +20,6 @@ import (
 
 type app struct {
 	sourceSearch                              map[string]string
-	navHistory, navForward                    []pageRoute
 	searchedQuery                             string
 	searchBox                                 ui.Handle
 	pluginHostMu                              sync.RWMutex
@@ -700,7 +699,6 @@ func (a *app) searchInOtherSource(sourceID, query string) {
 	a.windowFullscreen = false
 	a.showPlayer = false
 	a.setPortrait(false)
-	a.rememberRoute(pageRoute{Source: sourceID, Page: "搜索", Query: query})
 	a.switchPluginToPage(sourceID, "搜索", query)
 }
 
@@ -762,14 +760,6 @@ func (a *app) clearSearchHistory() {
 	}
 	a.searchHistory = nil
 	a.savePrefs()
-}
-
-func (a *app) canGoBack() bool {
-	return a.fullscreenVideo || a.windowFullscreen || a.showPlayer || a.selected.ID != "" || len(a.navHistory) > 0
-}
-
-func (a *app) canGoForward() bool {
-	return len(a.navForward) > 0
 }
 
 func (a *app) defaultEpisodeIndex(seriesID string, eps []catalog.Episode) int {

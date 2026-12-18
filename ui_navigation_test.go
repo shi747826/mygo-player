@@ -20,33 +20,6 @@ func navigationTestApp(t *testing.T) *app {
 	return a
 }
 
-// Back and forward must restore library pages, and a new visit discards forward history.
-func TestLibraryNavigationBackForward(t *testing.T) {
-	a := navigationTestApp(t)
-	tt := ui.NewTester(a.view, 1280, 820)
-	if err := tt.Click("历史"); err != nil {
-		t.Fatal(err)
-	}
-	if a.page != "历史" || len(a.navHistory) != 1 {
-		t.Fatal("visit did not enter history")
-	}
-	tt.Key(ui.Cmd, ui.KeyBracketLeft)
-	if a.page != "收藏" || len(a.navForward) != 1 {
-		t.Fatal("back did not restore favorites")
-	}
-	tt.Key(ui.Cmd, ui.KeyBracketRight)
-	if a.page != "历史" || len(a.navForward) != 0 {
-		t.Fatal("keyboard forward did not restore history")
-	}
-	tt.Key(ui.Cmd, ui.KeyBracketLeft)
-	if err := tt.Click("插件"); err != nil {
-		t.Fatal(err)
-	}
-	if a.page != "插件" || len(a.navForward) != 0 {
-		t.Fatal("new visit kept stale forward pages")
-	}
-}
-
 // The source menu offers management even when every source has been turned off.
 func TestSourceMenuOpensManagement(t *testing.T) {
 	a := navigationTestApp(t)
@@ -149,35 +122,23 @@ func TestIntegratedWindowControls(t *testing.T) {
 	}
 }
 
-// Editing the search field must not rewrite the query stored in page history.
-func TestSearchHistoryUsesSubmittedQuery(t *testing.T) {
-	a := navigationTestApp(t)
-	a.page = "搜索"
-	a.searchedQuery = "都市"
-	a.query = "正在输入"
-	a.navigate("收藏", "")
-	if len(a.navHistory) != 1 || a.navHistory[0].Query != "都市" {
-		t.Fatal("typing changed previous search route")
-	}
-}
-
-// Back closes the video stage and then the detail panel before leaving the page.
-func TestBackClosesVideoBeforeNavigation(t *testing.T) {
+// Escape closes fullscreen, then the video stage, and then the detail panel.
+func TestEscapeClosesVideoAndDetail(t *testing.T) {
 	a := navigationTestApp(t)
 	a.showPlayer = true
 	a.fullscreenVideo = true
-	a.goBack()
+	a.dismissActiveLayer()
 	if a.fullscreenVideo || !a.showPlayer {
-		t.Fatal("back skipped fullscreen")
+		t.Fatal("escape skipped fullscreen")
 	}
 	a.selected = catalog.Series{ID: "one"}
-	a.goBack()
+	a.dismissActiveLayer()
 	if a.showPlayer || a.selected.ID == "" {
-		t.Fatal("back skipped the video stage")
+		t.Fatal("escape skipped the video stage")
 	}
-	a.goBack()
+	a.dismissActiveLayer()
 	if a.selected.ID != "" || a.page != "收藏" {
-		t.Fatal("back skipped the detail panel")
+		t.Fatal("escape skipped the detail panel")
 	}
 }
 
@@ -196,6 +157,105 @@ func TestNoFooterMiniPlayerRendered(t *testing.T) {
 		for _, label := range []string{"展开播放页", "打开正在播放", "停止播放", "播放或暂停"} {
 			if tt.Click(label) == nil {
 				t.Fatalf("showPlayer=%v: unexpected footer control %q rendered", showPlayer, label)
+			}
+		}
+	}
+}
+
+// The page title lives directly in the unified top titlebar row without
+// back/forward navigation buttons, clearing native window controls and the
+// sidebar toggle in both expanded and collapsed sidebar states, while player
+// and catalog content move up directly beneath the titlebar.
+func TestUnifiedTopBarLayoutAndCompactContent(t *testing.T) {
+	bars := []ui.TitleBar{
+		{Height: 40, Left: 86},             // macOS windowed
+		{Height: 40, Left: 0, Right: 0},    // macOS fullscreen
+		{Height: 40, Left: 0, Right: 138},  // Windows
+		{Height: 32, Left: 100, Right: 46}, // tight custom insets
+	}
+	for _, bar := range bars {
+		barHeight := max(float32(40), bar.Height)
+		for _, collapsed := range []bool{false, true} {
+			a := navigationTestApp(t)
+			a.sidebarCollapsed = collapsed
+			a.page = "搜索"
+			a.searchedQuery = "测试剧"
+			a.showPlayer = true
+			a.preparing = true
+			a.playMessage = "正在准备视频…"
+			a.playingSeries = catalog.Series{ID: "s1", Title: "大乾六皇子"}
+			a.playingEpisode = catalog.Episode{ID: "e1", Number: 12}
+
+			tt := ui.NewTester(a.view, 1280, 820)
+			tt.SetTitleBar(bar)
+
+			// Back/forward navigation buttons must be completely removed.
+			for _, removed := range []string{"后退", "前进"} {
+				if _, ok := tt.Find(removed); ok {
+					t.Fatalf("bar=%+v collapsed=%v: removed navigation button %q still rendered", bar, collapsed, removed)
+				}
+			}
+
+			toggleLabel := "收起侧栏"
+			if collapsed {
+				toggleLabel = "展开侧栏"
+			}
+			toggle, ok := tt.Find(toggleLabel)
+			if !ok {
+				t.Fatalf("bar=%+v collapsed=%v: missing %q", bar, collapsed, toggleLabel)
+			}
+			title, ok := tt.Find("搜索「测试剧」 · 共 0 条")
+			if !ok {
+				t.Fatalf("bar=%+v collapsed=%v: missing page title in top bar", bar, collapsed)
+			}
+
+			// Page title sits on the same top titlebar row and clears both the
+			// left controls and right native insets.
+			if title.Y < 0 || title.Y+title.H > barHeight {
+				t.Fatalf("bar=%+v collapsed=%v: page title outside titlebar height %.0f: title=%+v", bar, collapsed, barHeight, title)
+			}
+			if title.X < toggle.X+toggle.W+8 {
+				t.Fatalf("bar=%+v collapsed=%v: page title overlaps sidebar toggle: toggle=%+v title=%+v", bar, collapsed, toggle, title)
+			}
+			if title.X+title.W > 1280-bar.Right {
+				t.Fatalf("bar=%+v collapsed=%v: page title overlaps right native controls: title=%+v", bar, collapsed, title)
+			}
+			if !collapsed {
+				sidebarRight := float32(musicSidebarWidth)
+				if liquidGlass() {
+					sidebarRight += 10
+				}
+				if title.X < sidebarRight {
+					t.Fatalf("bar=%+v: expanded sidebar page title starts inside sidebar (%.1f < %.1f)", bar, title.X, sidebarRight)
+				}
+			}
+
+			// Player info bar sits right beneath the titlebar instead of leaving
+			// a second header row above it.
+			backToLib, ok := tt.Find("返回剧库")
+			if !ok {
+				t.Fatalf("bar=%+v collapsed=%v: missing player leave button", bar, collapsed)
+			}
+			if backToLib.Y < barHeight || backToLib.Y > barHeight+20 {
+				t.Fatalf("bar=%+v collapsed=%v: player info bar not compact below titlebar (barHeight=%.0f, btn=%+v)", bar, collapsed, barHeight, backToLib)
+			}
+
+			// Clicking the player's 返回剧库 button leaves the player view and
+			// reveals the compact catalog view directly beneath the titlebar.
+			a.page = "历史"
+			a.searchedQuery = ""
+			if err := tt.Click("返回剧库"); err != nil {
+				t.Fatalf("bar=%+v collapsed=%v: click 返回剧库 failed: %v", bar, collapsed, err)
+			}
+			if a.showPlayer {
+				t.Fatalf("bar=%+v collapsed=%v: 返回剧库 did not leave player", bar, collapsed)
+			}
+			filterInput, ok := tt.Find("本地筛选")
+			if !ok {
+				t.Fatalf("bar=%+v collapsed=%v: missing library filter after leaving player", bar, collapsed)
+			}
+			if filterInput.Y < barHeight || filterInput.Y > barHeight+20 {
+				t.Fatalf("bar=%+v collapsed=%v: catalog toolbar not compact below titlebar (barHeight=%.0f, filter=%+v)", bar, collapsed, barHeight, filterInput)
 			}
 		}
 	}

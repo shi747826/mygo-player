@@ -640,9 +640,9 @@ func (a *app) detailView(c *ui.Context) {
 	})
 }
 func (a *app) playerView(c *ui.Context) {
-	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Padding(0, 18, 12, 18).Gap(10).Children(func() {
+	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Padding(0, 18, 12, 18).Gap(8).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.playingSeries.Title).FontWeight(600).MaxLines(1).Grow(1)
+			ui.Text(c, a.playingSeries.Title).FontWeight(600).MaxLines(1).Grow(1).MinWidth(0)
 			ui.Text(c, fmt.Sprintf("第 %d 集", a.playingEpisode.Number)).TextColor(appleMuted)
 			if progress := a.episodeCacheProgress(); progress != "" {
 				ui.Text(c, progress).FontSize(11).TextColor(appleMuted).SingleLine()
