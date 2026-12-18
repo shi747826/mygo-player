@@ -13,6 +13,97 @@ import (
 	"mygo-player/internal/plugins"
 )
 
+type pluginUpdateTask struct {
+	id              string
+	running         bool
+	cancel          context.CancelFunc
+	stage           string
+	downloadedBytes int64
+	totalBytes      int64
+	speedBytes      float64
+	errStage        string
+	errMessage      string
+	retryAction     func()
+}
+
+func (a *app) runOnUI(fn func()) {
+	if a.win != nil {
+		a.win.Update(fn)
+		return
+	}
+	a.uiUpdateMu.Lock()
+	defer a.uiUpdateMu.Unlock()
+	fn()
+}
+
+func (a *app) pluginTaskSnapshot(id string) (pluginUpdateTask, bool) {
+	a.pluginTasksMu.RLock()
+	defer a.pluginTasksMu.RUnlock()
+	t := a.pluginTasks[id]
+	if t == nil {
+		return pluginUpdateTask{}, false
+	}
+	return *t, true
+}
+
+func (a *app) isPluginTaskRunning(id string) bool {
+	a.pluginTasksMu.RLock()
+	defer a.pluginTasksMu.RUnlock()
+	t := a.pluginTasks[id]
+	return t != nil && t.running
+}
+
+func (a *app) activePluginTaskCount() int {
+	a.pluginTasksMu.RLock()
+	defer a.pluginTasksMu.RUnlock()
+	n := 0
+	for _, t := range a.pluginTasks {
+		if t != nil && t.running {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *app) hasActivePluginTasks() bool {
+	return a.activePluginTaskCount() > 0
+}
+
+func (a *app) hasPendingPluginWork() bool {
+	return a.pluginBusy || a.hasActivePluginTasks()
+}
+
+func (a *app) pendingPluginUpdateIDs() []string {
+	if a.pluginManager == nil || len(a.pluginReleases.available) == 0 {
+		return nil
+	}
+	manifests := a.pluginManager.Manifests()
+	ids := make([]string, 0, len(a.pluginReleases.available))
+	for _, m := range manifests {
+		if _, ok := a.pluginReleases.available[m.ID]; !ok {
+			continue
+		}
+		if a.isPluginTaskRunning(m.ID) {
+			continue
+		}
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func (a *app) updateAllAvailable() {
+	if a.closed || a.pluginBusy {
+		return
+	}
+	ids := a.pendingPluginUpdateIDs()
+	for _, id := range ids {
+		a.updatePlugin(id, "")
+	}
+	if a.canStartPlayerUpdate() {
+		a.startPlayerUpdate()
+	}
+}
+
 func (a *app) setPluginEnabled(id string, enabled bool) {
 	a.changePlugins(func() error { return a.pluginManager.SetEnabled(id, enabled) }, "")
 }
@@ -25,8 +116,10 @@ func (a *app) choosePluginPackageFor(id string, directory bool) {
 	if a.win == nil || a.closed || a.pluginBusy {
 		return
 	}
-	if a.playerUpdate.busy {
-		a.pluginMessage = "主程序正在更新，请等待完成后再操作插件"
+	if id == "" && a.hasActivePluginTasks() {
+		return
+	}
+	if id != "" && a.isPluginTaskRunning(id) {
 		return
 	}
 	opts := mygo.OpenDialogOptions{Parent: a.win, Title: "选择插件 ZIP", ButtonLabel: "安装"}
@@ -64,30 +157,269 @@ func (a *app) installPlugin(path string) {
 }
 
 func (a *app) updatePlugin(id, input string) {
-	a.installOrUpdatePlugin(id, input, "")
+	if id == "" {
+		return
+	}
+	a.startPluginUpdateTask(id, input, "")
 }
 
 func (a *app) installPluginVersion(id, tag string) {
-	a.installOrUpdatePlugin(id, "", tag)
+	if id == "" {
+		return
+	}
+	a.startPluginUpdateTask(id, "", tag)
+}
+
+func (a *app) startPluginUpdateTask(id, input, tag string) {
+	if a.pluginManager == nil || a.closed || a.pluginBusy || id == "" {
+		return
+	}
+	a.pluginTasksMu.Lock()
+	if a.pluginTasks == nil {
+		a.pluginTasks = map[string]*pluginUpdateTask{}
+	}
+	if existing := a.pluginTasks[id]; existing != nil && existing.running {
+		a.pluginTasksMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	task := &pluginUpdateTask{
+		id:      id,
+		running: true,
+		cancel:  cancel,
+		stage:   "prepare",
+	}
+	a.pluginTasks[id] = task
+	a.pluginTasksMu.Unlock()
+
+	var stageMu sync.Mutex
+	lastStage := "prepare"
+	setStage := func(s string) {
+		if s == "" {
+			return
+		}
+		stageMu.Lock()
+		lastStage = s
+		stageMu.Unlock()
+	}
+	getStage := func() string {
+		stageMu.Lock()
+		defer stageMu.Unlock()
+		return lastStage
+	}
+
+	successMsg := "插件已更新"
+	if tag != "" {
+		successMsg = "插件已切换至 " + tag
+	}
+	for _, m := range a.pluginManager.Manifests() {
+		if m.ID == id && strings.TrimSpace(m.Name) != "" {
+			if tag != "" {
+				successMsg = m.Name + " 已切换至 " + tag
+			} else {
+				successMsg = m.Name + " 已更新"
+			}
+			break
+		}
+	}
+
+	retryAction := func() {
+		a.startPluginUpdateTask(id, input, tag)
+	}
+	runner := a.pluginUpdateRunner
+
+	go func() {
+		defer cancel()
+		progress := func(p plugins.DownloadProgress) {
+			setStage(p.Stage)
+			if ctx.Err() != nil {
+				return
+			}
+			a.pluginTasksMu.Lock()
+			if cur := a.pluginTasks[id]; cur == task && cur.running {
+				cur.stage = p.Stage
+				if p.Stage == "github:download" {
+					cur.downloadedBytes = p.DownloadedBytes
+					cur.totalBytes = p.TotalBytes
+					cur.speedBytes = p.SpeedBytesPerSec
+				}
+			}
+			a.pluginTasksMu.Unlock()
+			if a.win != nil {
+				a.win.Update(func() {})
+			}
+		}
+
+		var err error
+		if runner != nil {
+			err = runner(ctx, id, input, tag, progress)
+		} else if tag != "" {
+			_, err = a.pluginManager.InstallVersionWithDetailProgress(ctx, id, tag, progress)
+		} else {
+			_, err = a.pluginManager.UpdateFromWithDetailProgress(ctx, id, input, progress)
+		}
+
+		var newClient *plugins.Client
+		if err == nil && runner == nil && a.pluginManager.Enabled(id) {
+			c, openErr := a.pluginManager.Open(a.ctx, id)
+			if openErr != nil {
+				err = openErr
+			} else {
+				newClient = c
+			}
+		}
+
+		failedStage := ""
+		if err != nil {
+			failedStage = getStage()
+		}
+
+		a.runOnUI(func() {
+			if a.closed {
+				return
+			}
+			if err == nil {
+				if newClient != nil {
+					a.pluginHostMu.Lock()
+					if a.pluginClients == nil {
+						a.pluginClients = map[string]*plugins.Client{}
+					}
+					a.pluginClients[id] = newClient
+					a.pluginHostMu.Unlock()
+				}
+				delete(a.pluginReleases.available, id)
+				a.pluginTasksMu.Lock()
+				if a.pluginTasks[id] == task {
+					delete(a.pluginTasks, id)
+				}
+				a.pluginTasksMu.Unlock()
+				if a.pluginUpdateID == id {
+					a.pluginUpdateID, a.pluginUpdateLink = "", ""
+				}
+				if a.source == id {
+					a.reconnectActivePluginSource(id)
+				} else if a.source == "" && a.pluginManager.Enabled(id) && a.hasPluginClient(id) {
+					a.pluginHostMu.Lock()
+					a.source = id
+					a.pluginHostMu.Unlock()
+					_ = a.ensureSourceStore(id)
+					a.refreshStore()
+					a.restoreAccount()
+				}
+				a.pluginErrStage = ""
+				a.pluginFailedAction = nil
+				a.pluginMessage = successMsg
+				return
+			}
+
+			if errors.Is(err, plugins.ErrNoPluginUpdate) {
+				a.pluginTasksMu.Lock()
+				if a.pluginTasks[id] == task {
+					delete(a.pluginTasks, id)
+				}
+				a.pluginTasksMu.Unlock()
+				a.pluginErrStage = ""
+				a.pluginFailedAction = nil
+				a.pluginMessage = "未找到比当前版本更新的插件"
+				return
+			}
+			if errors.Is(err, context.Canceled) {
+				a.pluginTasksMu.Lock()
+				if a.pluginTasks[id] == task {
+					delete(a.pluginTasks, id)
+				}
+				a.pluginTasksMu.Unlock()
+				a.pluginErrStage = ""
+				a.pluginFailedAction = nil
+				a.pluginMessage = "已取消更新"
+				return
+			}
+
+			stageLabel := pluginStageLabel(failedStage)
+			var errMsg string
+			switch {
+			case errors.Is(err, plugins.ErrDownloadStalled):
+				errMsg = fmt.Sprintf("%s失败：下载停滞超时（30 秒无新数据），已保留断点进度，请检查网络或代理后重试", stageLabel)
+			case errors.Is(err, context.DeadlineExceeded):
+				errMsg = fmt.Sprintf("%s超时。若网络需要代理，请开启系统代理或配置手动代理后重试，也可选择新版 ZIP", stageLabel)
+			default:
+				errMsg = fmt.Sprintf("%s失败：%s", stageLabel, err.Error())
+			}
+			a.pluginTasksMu.Lock()
+			if a.pluginTasks[id] == task {
+				task.running = false
+				task.cancel = nil
+				task.errStage = stageLabel
+				task.errMessage = errMsg
+				task.retryAction = retryAction
+			}
+			a.pluginTasksMu.Unlock()
+		})
+	}()
+}
+
+func (a *app) reconnectActivePluginSource(id string) {
+	if a.source != id {
+		return
+	}
+	a.resetSourceAccount()
+	a.playID++
+	a.stopPlayer()
+	a.clearPreloads()
+	if a.listCancel != nil {
+		a.listCancel()
+	}
+	if a.detailCancel != nil {
+		a.detailCancel()
+	}
+	if a.prefetchCancel != nil {
+		a.prefetchCancel()
+	}
+	a.listID++
+	a.detailID++
+	a.prefetchGen++
+	a.busy = false
+	a.detailBusy = false
+	a.prefetching = false
+	a.calendar = nil
+	a.calendarBusy = false
+	_ = a.ensureSourceStore(id)
+	a.refreshStore()
+	a.restoreAccount()
+}
+
+func (a *app) cancelPluginUpdate(id string) {
+	a.pluginTasksMu.Lock()
+	task := a.pluginTasks[id]
+	var cancel context.CancelFunc
+	if task != nil && task.running && task.cancel != nil {
+		cancel = task.cancel
+		task.stage = "canceling"
+	}
+	a.pluginTasksMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *app) dismissPluginTaskError(id string) {
+	a.pluginTasksMu.Lock()
+	if task := a.pluginTasks[id]; task != nil && !task.running {
+		delete(a.pluginTasks, id)
+	}
+	a.pluginTasksMu.Unlock()
 }
 
 func (a *app) installOrUpdatePlugin(id, input, tag string) {
-	if a.pluginManager == nil || a.closed || a.pluginBusy {
+	if id != "" {
+		a.startPluginUpdateTask(id, input, tag)
 		return
 	}
-	if a.playerUpdate.busy {
-		a.pluginMessage = "主程序正在更新，请等待完成后再更新插件"
+	if a.pluginManager == nil || a.closed || a.pluginBusy || a.hasActivePluginTasks() {
 		return
 	}
-	updating := id != ""
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.pluginInstallCancel = cancel
-	a.pluginUpdating = updating
-	a.pluginUpdatingID = id
-	a.pluginProgressStage = "prepare"
-	a.pluginDownloadedBytes = 0
-	a.pluginTotalBytes = 0
-	a.pluginSpeedBytes = 0
 	a.pluginErrStage = ""
 	a.pluginFailedAction = nil
 
@@ -108,51 +440,20 @@ func (a *app) installOrUpdatePlugin(id, input, tag string) {
 	}
 
 	message := "插件已安装，开启后即可使用"
-	if updating {
-		if tag != "" {
-			message = "插件已切换至 " + tag
-		} else {
-			message = "插件已更新"
-		}
-	}
 	retryAction := func() {
-		a.installOrUpdatePlugin(id, input, tag)
+		a.installOrUpdatePlugin("", input, "")
 	}
 	a.changePluginsWithMeta(func() error {
 		defer cancel()
 		progress := func(p plugins.DownloadProgress) {
 			setStage(p.Stage)
-			msg := formatPluginProgressMessage(p, updating)
+			msg := formatPluginProgressMessage(p, false)
 			apply := func() {
 				if !a.closed && a.pluginBusy && ctx.Err() == nil {
-					a.pluginProgressStage = p.Stage
-					if p.Stage == "github:download" {
-						a.pluginDownloadedBytes = p.DownloadedBytes
-						a.pluginTotalBytes = p.TotalBytes
-						a.pluginSpeedBytes = p.SpeedBytesPerSec
-					}
 					a.pluginMessage = msg
 				}
 			}
-			if a.win != nil {
-				a.win.Update(apply)
-			} else {
-				apply()
-			}
-		}
-		if updating {
-			var err error
-			if tag != "" {
-				_, err = a.pluginManager.InstallVersionWithDetailProgress(ctx, id, tag, progress)
-			} else {
-				_, err = a.pluginManager.UpdateFromWithDetailProgress(ctx, id, input, progress)
-			}
-			if err == nil && a.win != nil {
-				a.win.Update(func() {
-					delete(a.pluginReleases.available, id)
-				})
-			}
-			return err
+			a.runOnUI(apply)
 		}
 		_, err := a.pluginManager.InstallFromWithDetailProgress(ctx, input, progress)
 		return err
@@ -191,25 +492,27 @@ func formatPluginProgressMessage(p plugins.DownloadProgress, updating bool) stri
 	}
 }
 
-func (a *app) pluginInlineProgressText() string {
-	switch a.pluginProgressStage {
+func pluginTaskInlineProgressText(task pluginUpdateTask) string {
+	switch task.stage {
 	case "", "prepare", "github:credentials":
 		return "准备中…"
+	case "canceling":
+		return "取消中…"
 	case "github:release":
 		return "连接中…"
 	case "github:download":
-		if a.pluginTotalBytes > 0 {
-			pct := min(100, int(100*a.pluginDownloadedBytes/a.pluginTotalBytes))
-			if a.pluginSpeedBytes >= 1024 {
-				return fmt.Sprintf("下载 %d%% (%s/%s · %s)", pct, formatDataSize(a.pluginDownloadedBytes), formatDataSize(a.pluginTotalBytes), formatDataSpeed(a.pluginSpeedBytes))
+		if task.totalBytes > 0 {
+			pct := min(100, int(100*task.downloadedBytes/task.totalBytes))
+			if task.speedBytes >= 1024 {
+				return fmt.Sprintf("下载 %d%% (%s/%s · %s)", pct, formatDataSize(task.downloadedBytes), formatDataSize(task.totalBytes), formatDataSpeed(task.speedBytes))
 			}
-			return fmt.Sprintf("下载 %d%% (%s/%s)", pct, formatDataSize(a.pluginDownloadedBytes), formatDataSize(a.pluginTotalBytes))
+			return fmt.Sprintf("下载 %d%% (%s/%s)", pct, formatDataSize(task.downloadedBytes), formatDataSize(task.totalBytes))
 		}
-		if a.pluginDownloadedBytes > 0 {
-			if a.pluginSpeedBytes >= 1024 {
-				return fmt.Sprintf("下载 %s · %s", formatDataSize(a.pluginDownloadedBytes), formatDataSpeed(a.pluginSpeedBytes))
+		if task.downloadedBytes > 0 {
+			if task.speedBytes >= 1024 {
+				return fmt.Sprintf("下载 %s · %s", formatDataSize(task.downloadedBytes), formatDataSpeed(task.speedBytes))
 			}
-			return fmt.Sprintf("下载 %s", formatDataSize(a.pluginDownloadedBytes))
+			return fmt.Sprintf("下载 %s", formatDataSize(task.downloadedBytes))
 		}
 		return "下载中…"
 	case "github:install":
@@ -286,9 +589,6 @@ func (a *app) cancelPluginInstall() {
 	if a.pluginInstallCancel != nil {
 		a.pluginInstallCancel()
 		a.pluginMessage = "正在取消安装…"
-		if a.pluginUpdating {
-			a.pluginMessage = "正在取消更新…"
-		}
 	}
 }
 
@@ -324,7 +624,7 @@ func (a *app) applyManualProxyInput() {
 		a.showToast("已保存代理设置")
 	}
 	// 自动静默重启已运行的插件子进程，确保代理变更立即生效。
-	if a.pluginManager != nil && !a.pluginBusy && !a.playerUpdate.busy {
+	if a.pluginManager != nil && !a.hasPendingPluginWork() {
 		a.restartPluginsSilently(msg)
 	}
 }
@@ -332,7 +632,7 @@ func (a *app) applyManualProxyInput() {
 // restartPluginsSilently closes and re-opens enabled plugin subprocesses so
 // updated proxy settings take effect immediately without showing install errors.
 func (a *app) restartPluginsSilently(doneMessage string) {
-	if a.pluginManager == nil || a.pluginBusy || a.playerUpdate.busy {
+	if a.pluginManager == nil || a.hasPendingPluginWork() {
 		return
 	}
 	a.changePlugins(func() error { return nil }, doneMessage)
@@ -433,21 +733,14 @@ func (a *app) changePlugins(work func() error, message string) {
 }
 
 func (a *app) changePluginsWithMeta(work func() error, message string, getStage func() string, retryAction func()) {
-	if a.pluginManager == nil || a.pluginBusy {
-		return
-	}
-	if a.playerUpdate.busy {
-		a.pluginMessage = "主程序正在更新，请等待完成后再操作插件"
+	if a.pluginManager == nil || a.pluginBusy || a.hasActivePluginTasks() {
 		return
 	}
 	a.pluginBusy = true
 	a.pluginErrStage = ""
 	a.pluginFailedAction = nil
 	if message != "" {
-		a.pluginMessage = "正在准备更新插件…"
-		if !a.pluginUpdating {
-			a.pluginMessage = "正在准备安装插件…"
-		}
+		a.pluginMessage = "正在准备安装插件…"
 	} else {
 		a.pluginMessage = ""
 	}
@@ -532,31 +825,18 @@ func (a *app) changePluginsWithMeta(work func() error, message string, getStage 
 			a.refreshStore()
 			a.pluginBusy = false
 			a.pluginInstallCancel = nil
-			updating := a.pluginUpdating
-			a.pluginUpdating = false
-			a.pluginUpdatingID = ""
-			a.pluginProgressStage = ""
-			a.pluginDownloadedBytes = 0
-			a.pluginTotalBytes = 0
-			a.pluginSpeedBytes = 0
 			a.pluginMessage = message
 			a.pluginErrStage = ""
 			a.pluginFailedAction = nil
 			switch {
 			case errors.Is(err, plugins.ErrNoPluginUpdate):
 				a.pluginMessage = "未找到比当前版本更新的插件"
-			case updating && errors.Is(err, context.Canceled):
-				a.pluginMessage = "已取消更新"
 			case errors.Is(err, context.Canceled):
 				a.pluginMessage = "已取消安装，可重试或安装本地 ZIP"
 			case errors.Is(err, plugins.ErrDownloadStalled):
 				a.pluginErrStage = pluginStageLabel(failedStage)
 				a.pluginFailedAction = retryAction
 				a.pluginMessage = fmt.Sprintf("%s失败：下载停滞超时（30 秒无新数据），已保留断点进度，请检查网络或代理后重试", a.pluginErrStage)
-			case updating && errors.Is(err, context.DeadlineExceeded):
-				a.pluginErrStage = pluginStageLabel(failedStage)
-				a.pluginFailedAction = retryAction
-				a.pluginMessage = fmt.Sprintf("%s超时。若网络需要代理，请开启系统代理或配置手动代理后重试，也可选择新版 ZIP", a.pluginErrStage)
 			case errors.Is(err, context.DeadlineExceeded):
 				a.pluginErrStage = pluginStageLabel(failedStage)
 				a.pluginFailedAction = retryAction
@@ -565,8 +845,6 @@ func (a *app) changePluginsWithMeta(work func() error, message string, getStage 
 				a.pluginErrStage = pluginStageLabel(failedStage)
 				a.pluginFailedAction = retryAction
 				a.pluginMessage = fmt.Sprintf("%s失败：%s", a.pluginErrStage, err.Error())
-			case updating:
-				a.pluginUpdateID, a.pluginUpdateLink = "", ""
 			}
 			a.restoreAccount()
 		}
@@ -588,7 +866,7 @@ func (a *app) switchPlugin(id string) {
 }
 
 func (a *app) switchPluginToPage(id, targetPage, targetQuery string) {
-	if a.pluginBusy || a.pluginManager == nil || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
+	if a.pluginBusy || a.isPluginTaskRunning(id) || a.pluginManager == nil || !a.pluginManager.Enabled(id) || !a.hasPluginClient(id) {
 		return
 	}
 	if err := a.ensureSourceStore(id); err != nil {

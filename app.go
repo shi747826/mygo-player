@@ -33,15 +33,15 @@ type app struct {
 	activeMedia                               *preparedEpisode
 	pluginPath                                string
 	pluginUpdateID, pluginUpdateLink          string
-	pluginUpdating                            bool
-	pluginUpdatingID                          string
-	pluginProgressStage                       string
-	pluginDownloadedBytes                     int64
-	pluginTotalBytes                          int64
-	pluginSpeedBytes                          float64
 	pluginErrStage                            string
 	pluginFailedAction                        func()
 	pluginBusy                                bool
+	pluginTasksMu                             sync.RWMutex
+	pluginTasks                               map[string]*pluginUpdateTask
+	uiUpdateMu                                sync.Mutex
+	pluginUpdateRunner                        func(ctx context.Context, id, input, tag string, progress func(plugins.DownloadProgress)) error
+	playerUpdateRunner                        func(ctx context.Context, onProgress func(downloaded, total int64)) error
+	relaunchFunc                              func()
 	showPluginInstall                         bool
 	showProxySettings                         bool
 	manualProxy                               string

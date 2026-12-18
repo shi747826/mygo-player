@@ -76,13 +76,18 @@ func (a *app) topRightUpdateControl(c *ui.Context) {
 	}
 }
 
+func (a *app) canStartPlayerUpdate() bool {
+	state := &a.playerUpdate
+	return (state.available != nil || state.latestRelease != nil || a.playerUpdateRunner != nil) && !state.busy && !state.installed
+}
+
 func (a *app) startPlayerUpdate() {
 	state := &a.playerUpdate
-	if state.busy || a.pluginBusy {
+	if state.busy {
 		return
 	}
 	state.errMessage = ""
-	if state.available != nil {
+	if state.available != nil || a.playerUpdateRunner != nil {
 		a.installPlayerUpdate()
 		return
 	}
@@ -117,12 +122,28 @@ func (a *app) playerUpdateModals(c *ui.Context) {
 					desc = fmt.Sprintf("新版本 v%s 已下载完成，重启应用即可完成更新替换。", ver)
 				}
 				ui.Text(c, desc).FontSize(13).TextColor(appleMuted).LineHeight(1.5).Wrap()
+				relaunchBlocked := a.hasPendingPluginWork()
+				if relaunchBlocked {
+					ui.Row(c.Key("restart-dialog-plugin-wait")).FillWidth().Gap(8).AlignItems(ui.Center).
+						Padding(8, 10).Radius(8).Background(appleBlue.Alpha(.08)).Border(1, appleBlue.Alpha(.2)).Children(func() {
+						ui.Spinner(c)
+						ui.Text(c, "当前有插件正在更新，等待插件更新完成后即可重启").
+							Grow(1).MinWidth(0).FontSize(12).TextColor(appleBlue).Wrap()
+					})
+				}
 				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Margin(6, 0, 0, 0).Children(func() {
 					button(c.Key("restart-dialog-later"), "稍后").OnClick(func() {
 						state.showRestartDialog = false
 					})
-					primaryButton(c.Key("restart-dialog-confirm"), "重启更新").Disabled(a.pluginBusy).OnClick(func() {
+					primaryButton(c.Key("restart-dialog-confirm"), "重启更新").Disabled(relaunchBlocked).OnClick(func() {
+						if a.hasPendingPluginWork() {
+							return
+						}
 						state.showRestartDialog = false
+						if a.relaunchFunc != nil {
+							a.relaunchFunc()
+							return
+						}
 						a.shutdown()
 						mygo.App.Relaunch()
 					})
@@ -136,7 +157,7 @@ func (a *app) playerUpdateModals(c *ui.Context) {
 				button(c.Key("update-err-close"), "关闭").OnClick(func() {
 					state.errMessage = ""
 				})
-				primaryButton(c.Key("update-err-retry"), "重试").Disabled(state.busy || a.pluginBusy).OnClick(a.startPlayerUpdate)
+				primaryButton(c.Key("update-err-retry"), "重试").Disabled(state.busy).OnClick(a.startPlayerUpdate)
 			})
 		})
 	})
@@ -277,7 +298,7 @@ func (a *app) checkPluginUpdatesOnLaunch() {
 // checkAllUpdatesManual checks both the desktop player and all installed plugins,
 // surfacing explicit feedback ("已是最新" or found updates) in the plugin page banner.
 func (a *app) checkAllUpdatesManual() {
-	if a.win == nil || a.closed || a.checkingAllUpdates || a.pluginBusy || a.playerUpdate.busy {
+	if a.win == nil || a.closed || a.checkingAllUpdates || a.pluginBusy {
 		return
 	}
 	a.checkingAllUpdates = true
@@ -344,10 +365,11 @@ func isNewerSemver(candidate, current string) bool {
 
 func (a *app) installPlayerUpdate() {
 	state := &a.playerUpdate
-	if a.win == nil || state.busy || a.pluginBusy || a.pluginUpdating || state.installed || state.available == nil {
+	if (a.win == nil && a.playerUpdateRunner == nil) || state.busy || state.installed || (state.available == nil && a.playerUpdateRunner == nil) {
 		return
 	}
 	update := state.available
+	runner := a.playerUpdateRunner
 	state.busy = true
 	state.progress = 0
 	state.errMessage = ""
@@ -355,7 +377,7 @@ func (a *app) installPlayerUpdate() {
 		ctx, cancel := context.WithTimeout(a.ctx, 10*time.Minute)
 		defer cancel()
 		var lastPercent int64 = -1
-		err := update.Install(ctx, func(downloaded, total int64) {
+		onProgress := func(downloaded, total int64) {
 			if total <= 0 {
 				return
 			}
@@ -364,13 +386,19 @@ func (a *app) installPlayerUpdate() {
 				return
 			}
 			lastPercent = percent
-			a.win.Update(func() {
+			a.runOnUI(func() {
 				if !a.closed && state.busy {
 					state.progress = int(percent)
 				}
 			})
-		})
-		a.win.Update(func() {
+		}
+		var err error
+		if runner != nil {
+			err = runner(ctx, onProgress)
+		} else {
+			err = update.Install(ctx, onProgress)
+		}
+		a.runOnUI(func() {
 			if a.closed {
 				return
 			}
