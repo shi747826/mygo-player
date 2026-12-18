@@ -59,6 +59,11 @@ type app struct {
 	searchHistory                             []string
 	detailEpSegment                           int
 	detailEpSegmentSeries                     string
+	aggregatedSearchMode                      bool
+	aggregatedSearchBusy                      bool
+	aggregatedSearchGroups                    []aggregatedSearchGroup
+	crossSourceHistoryMode                    bool
+	crossSourceHistory                        []crossSourceHistoryItem
 	pluginInstallCancel                       context.CancelFunc
 	accShelfCancel                            context.CancelFunc
 	hgSortSel                                 int
@@ -319,7 +324,16 @@ func (a *app) loadPage(page string, more bool) {
 		a.confirmClearHistory = false
 		a.refreshStore()
 		a.items = libraryItemsSorted(a.library, page, a.libraryFilter, a.favoriteSort)
+		if page == "历史" && a.crossSourceHistoryMode {
+			a.crossSourceHistory = a.crossSourceHistoryItems(a.libraryFilter)
+		}
 		a.busy = false
+		return
+	}
+	if page == "搜索" && !more && a.aggregatedSearchMode && len(a.otherEnabledSources()) > 0 {
+		cancel()
+		a.busy = false
+		a.startAggregatedSearch(query)
 		return
 	}
 	if a.pluginManager != nil && !a.hasPluginClient(a.source) {
@@ -550,6 +564,9 @@ func (a *app) refreshLibraryView() {
 	a.refreshStore()
 	if a.page == "收藏" || a.page == "历史" {
 		a.items = libraryItemsSorted(a.library, a.page, a.libraryFilter, a.favoriteSort)
+		if a.page == "历史" && a.crossSourceHistoryMode {
+			a.crossSourceHistory = a.crossSourceHistoryItems(a.libraryFilter)
+		}
 	}
 }
 
@@ -559,9 +576,11 @@ func (a *app) deleteHistoryItem(seriesID string) {
 	}
 	if err := a.store().DeleteHistory(seriesID); err != nil {
 		a.message = "删除观看历史失败"
+		a.showErrorToast("删除观看历史失败")
 		return
 	}
 	a.refreshLibraryView()
+	a.showToast("已删除该条观看历史")
 }
 
 func (a *app) clearHistory() {
@@ -571,9 +590,93 @@ func (a *app) clearHistory() {
 	a.confirmClearHistory = false
 	if err := a.store().ClearHistory(); err != nil {
 		a.message = "清空观看历史失败"
+		a.showErrorToast("清空观看历史失败")
 		return
 	}
 	a.refreshLibraryView()
+	a.showToast("已清空观看历史")
+}
+
+func (a *app) startAggregatedSearch(query string) {
+	query = strings.TrimSpace(query)
+	if query == "" || a.pluginManager == nil || a.win == nil || a.closed {
+		a.aggregatedSearchGroups = nil
+		a.aggregatedSearchBusy = false
+		return
+	}
+	if a.listCancel != nil {
+		a.listCancel()
+	}
+	a.listID++
+	id := a.listID
+	ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
+	a.listCancel = cancel
+	a.aggregatedSearchBusy = true
+	a.aggregatedSearchGroups = nil
+
+	var sources []struct {
+		ID, Name string
+		Client   plugins.Source
+	}
+	a.pluginHostMu.RLock()
+	for _, m := range a.pluginManager.Manifests() {
+		if !a.pluginManager.Enabled(m.ID) {
+			continue
+		}
+		if cli := a.pluginClients[m.ID]; cli != nil {
+			sources = append(sources, struct {
+				ID, Name string
+				Client   plugins.Source
+			}{ID: m.ID, Name: m.Name, Client: cli})
+		}
+	}
+	a.pluginHostMu.RUnlock()
+	pageSize := a.pageSizeOr(24)
+
+	go func() {
+		defer cancel()
+		groups := runAggregatedSearch(ctx, sources, query, pageSize)
+		a.win.Update(func() {
+			if a.closed || id != a.listID {
+				return
+			}
+			a.aggregatedSearchBusy = false
+			a.aggregatedSearchGroups = groups
+		})
+	}()
+}
+
+func (a *app) openSeriesFromSource(sourceID string, s catalog.Series, play bool) {
+	if sourceID != "" && sourceID != a.source && a.pluginManager != nil && a.pluginManager.Enabled(sourceID) && a.hasPluginClient(sourceID) {
+		if err := a.ensureSourceStore(sourceID); err == nil {
+			a.pluginHostMu.Lock()
+			a.source = sourceID
+			a.pluginHostMu.Unlock()
+			a.refreshStore()
+		}
+	}
+	a.selectSeries(s, play)
+}
+
+func (a *app) deleteHistoryFromSource(sourceID, seriesID string) {
+	if sourceID == "" || sourceID == a.source {
+		a.deleteHistoryItem(seriesID)
+		return
+	}
+	if err := a.ensureSourceStore(sourceID); err != nil {
+		a.showErrorToast("删除观看历史失败")
+		return
+	}
+	store := a.sourceStores[sourceID]
+	if store == nil {
+		return
+	}
+	if err := store.DeleteHistory(seriesID); err != nil {
+		a.showErrorToast("删除观看历史失败")
+		return
+	}
+	a.crossSourceHistory = a.crossSourceHistoryItems(a.libraryFilter)
+	a.showToast("已删除该条观看历史")
 }
 
 func (a *app) otherEnabledSources() []plugins.Manifest {
@@ -1457,8 +1560,14 @@ func (a *app) shutdown() {
 	}
 }
 func (a *app) toggleFavorite(s catalog.Series) {
-	if _, e := a.store().ToggleFavorite(s); e != nil {
+	added, e := a.store().ToggleFavorite(s)
+	if e != nil {
 		a.message = "收藏保存失败"
+		a.showErrorToast("收藏保存失败")
+	} else if added {
+		a.showToast("已加入收藏")
+	} else {
+		a.showToast("已取消收藏")
 	}
 	a.refreshStore()
 	if a.page == "收藏" {

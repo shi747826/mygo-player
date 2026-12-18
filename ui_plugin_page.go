@@ -315,6 +315,78 @@ func (a *app) pluginSettingsView(c *ui.Context) {
 					})
 				})
 			}
+
+			// 外观主题设置卡片
+			themeBox := ui.Row(c.Key("appearance-settings-card")).FillWidth().Padding(14, 16).Gap(12).AlignItems(ui.Center).
+				Radius(14).Background(appleSurface).Border(1, appleHairline)
+			glassCard(themeBox)
+			themeBox.Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, "外观主题").FontSize(14).FontWeight(500).TextColor(appleInk)
+					ui.Text(c, "支持跟随系统或手动切换浅色 / 深色模式").FontSize(12).TextColor(appleMuted)
+				})
+				themeIdx := 0
+				switch a.getThemeMode() {
+				case themeModeLight:
+					themeIdx = 1
+				case themeModeDark:
+					themeIdx = 2
+				}
+				if ui.Segmented(c.Key("theme-mode-segmented"), &themeIdx, "跟随系统", "浅色", "深色").Label("外观主题").Changed() {
+					mode := themeModeSystem
+					toastText := "外观已设为跟随系统"
+					switch themeIdx {
+					case 1:
+						mode = themeModeLight
+						toastText = "已切换至浅色模式"
+					case 2:
+						mode = themeModeDark
+						toastText = "已切换至深色模式"
+					}
+					a.setThemeMode(mode)
+					a.syncTheme()
+					a.savePrefs()
+					a.showToast(toastText)
+				}
+			})
+
+			// 数据、日志与临时缓存工具卡片
+			toolsBox := ui.Column(c.Key("data-tools-card")).FillWidth().Padding(14, 16).Gap(10).
+				Radius(14).Background(appleSurface).Border(1, appleHairline)
+			glassCard(toolsBox)
+			toolsBox.Children(func() {
+				ui.Text(c, "数据与工具").FontSize(14).FontWeight(500).TextColor(appleInk)
+				cacheCount, cacheBytes := tempCacheSummary(a.dataDir)
+				cacheDesc := "当前无临时缓存文件"
+				if cacheCount > 0 {
+					cacheDesc = fmt.Sprintf("临时缓存：%d 个文件（约 %s）", cacheCount, formatDataSize(cacheBytes))
+				}
+				ui.Text(c, cacheDesc).FontSize(12).TextColor(appleMuted)
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+					button(c.Key("open-data-dir"), "打开数据目录").Disabled(a.dataDir == "").OnClick(func() {
+						if err := openDirectoryInShell(a.dataDir); err != nil {
+							a.showErrorToast("无法打开数据目录：" + err.Error())
+						}
+					})
+					button(c.Key("open-log-dir"), "打开日志目录").OnClick(func() {
+						if err := openDirectoryInShell(debugLogDirFor(a.dataDir)); err != nil {
+							a.showErrorToast("无法打开日志目录：" + err.Error())
+						}
+					})
+					button(c.Key("clear-temp-cache"), "清理临时缓存").Disabled(controlsDisabled).OnClick(func() {
+						removed, freed, err := clearTempCache(a.dataDir)
+						if err != nil {
+							a.showErrorToast("清理缓存失败：" + err.Error())
+							return
+						}
+						if removed == 0 {
+							a.showToast("没有需要清理的临时缓存")
+							return
+						}
+						a.showToast(fmt.Sprintf("已清理 %d 个临时文件（释放 %s）", removed, formatDataSize(freed)))
+					})
+				})
+			})
 		})
 	})
 }

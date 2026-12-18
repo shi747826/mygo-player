@@ -65,17 +65,19 @@ func (a *app) view(c *ui.Context) {
 		a.diagnosticState = state
 		trace("view %s", state)
 	}
+	darkUI := a.syncTheme()
 	c.SetTheme(palette)
 	a.shellShortcuts(c)
 	a.tick()
 	playbackLayout := (a.fullscreenVideo || a.windowFullscreen) && (a.player != nil || a.preparing || a.playMessage != "")
-	if a.win != nil && a.windowButtonsDark != playbackLayout {
+	wantDarkButtons := playbackLayout || darkUI
+	if a.win != nil && a.windowButtonsDark != wantDarkButtons {
 		theme := mygo.ThemeLight
-		if playbackLayout {
+		if wantDarkButtons {
 			theme = mygo.ThemeDark
 		}
 		a.win.SetWindowButtonsTheme(theme)
-		a.windowButtonsDark = playbackLayout
+		a.windowButtonsDark = wantDarkButtons
 	}
 	if playbackLayout {
 		a.fullscreenVideoView(c)
@@ -116,6 +118,7 @@ func (a *app) view(c *ui.Context) {
 			}
 		})
 		a.playerUpdateModals(c)
+		a.toastOverlay(c)
 	})
 }
 func navIcon(name string) string {
@@ -203,6 +206,28 @@ func (a *app) catalogView(c *ui.Context) {
 		}
 		if a.page == "收藏" || a.page == "历史" {
 			a.libraryToolbar(c)
+		}
+		if a.page == "搜索" && len(a.otherEnabledSources()) > 0 {
+			ui.Row(c.Key("search-scope-bar")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				scopeIdx := 0
+				if a.aggregatedSearchMode {
+					scopeIdx = 1
+				}
+				if ui.Segmented(c.Key("search-scope-toggle"), &scopeIdx, "当前源", "聚合搜索").Label("搜索范围").Changed() {
+					a.aggregatedSearchMode = scopeIdx == 1
+					if a.searchedQuery != "" {
+						a.loadPage("搜索", false)
+					}
+				}
+			})
+		}
+		if a.page == "搜索" && a.aggregatedSearchMode && len(a.otherEnabledSources()) > 0 {
+			a.aggregatedSearchView(c, a.aggregatedSearchGroups, a.aggregatedSearchBusy, a.openSeriesFromSource)
+			return
+		}
+		if a.page == "历史" && a.crossSourceHistoryMode && len(a.otherEnabledSources()) > 0 {
+			a.crossSourceHistoryView(c, a.crossSourceHistory, a.openSeriesFromSource, a.deleteHistoryFromSource)
+			return
 		}
 		if a.busy {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -681,12 +706,32 @@ func (a *app) libraryToolbar(c *ui.Context) {
 		}
 		if a.libraryFilter != prevFilter {
 			a.items = libraryItemsSorted(a.library, a.page, a.libraryFilter, a.favoriteSort)
+			if a.page == "历史" && a.crossSourceHistoryMode {
+				a.crossSourceHistory = a.crossSourceHistoryItems(a.libraryFilter)
+			}
 		}
 		if strings.TrimSpace(a.libraryFilter) != "" {
 			button(c.Key("clear-library-filter"), "清除筛选").OnClick(func() {
 				a.libraryFilter = ""
 				a.items = libraryItemsSorted(a.library, a.page, "", a.favoriteSort)
+				if a.page == "历史" && a.crossSourceHistoryMode {
+					a.crossSourceHistory = a.crossSourceHistoryItems("")
+				}
 			})
+		}
+		if a.page == "历史" && len(a.otherEnabledSources()) > 0 {
+			histScope := 0
+			if a.crossSourceHistoryMode {
+				histScope = 1
+			}
+			if ui.Segmented(c.Key("history-scope-toggle"), &histScope, "当前源", "全部来源").Label("历史范围").Changed() {
+				a.crossSourceHistoryMode = histScope == 1
+				if a.crossSourceHistoryMode {
+					a.crossSourceHistory = a.crossSourceHistoryItems(a.libraryFilter)
+				} else {
+					a.items = libraryItemsSorted(a.library, "历史", a.libraryFilter, a.favoriteSort)
+				}
+			}
 		}
 		if a.page == "收藏" {
 			sortIdx := 0
@@ -839,6 +884,7 @@ func (a *app) fullscreenVideoView(c *ui.Context) {
 			if p := a.player; p != nil {
 				a.configurePlayerControls(p)
 			}
+			a.toastOverlay(c)
 		})
 	})
 }

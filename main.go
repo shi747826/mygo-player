@@ -104,6 +104,11 @@ func main() {
 			app.win.SetAlwaysOnTop(true)
 		}
 		app.win.SetWindowButtonsTheme(mygo.ThemeLight)
+		mygo.Theme.OnUpdated(func() {
+			if app.win != nil && !app.closed {
+				app.win.Invalidate()
+			}
+		})
 		app.win.OnClose(func(_ *mygo.CloseEvent) { app.shutdown() })
 		app.win.OnClosed(func() { mygo.App.Quit() })
 		mygo.App.Focus()

@@ -28,6 +28,8 @@ type preferences struct {
 	Quality string `json:"quality"`
 	// Proxy 可选手动代理地址（如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080），留空表示跟随系统代理。
 	Proxy string `json:"proxy,omitempty"`
+	// Theme 控制外观主题：system（跟随系统）、light、dark。
+	Theme string `json:"theme,omitempty"`
 	// SearchHistory 记录最近最多 15 条本地搜索历史。
 	SearchHistory []string `json:"searchHistory,omitempty"`
 }
@@ -36,7 +38,8 @@ func (p preferences) equal(other preferences) bool {
 	if p.Volume != other.Volume || p.Rate != other.Rate || p.Autoplay != other.Autoplay || p.Pinned != other.Pinned ||
 		p.DanmakuEnabled != other.DanmakuEnabled || p.DanmakuPosition != other.DanmakuPosition ||
 		p.DanmakuSize != other.DanmakuSize || p.DanmakuSpeed != other.DanmakuSpeed || p.DanmakuOpacity != other.DanmakuOpacity ||
-		p.Quality != other.Quality || p.Proxy != other.Proxy {
+		p.Quality != other.Quality || p.Proxy != other.Proxy ||
+		normalizeThemeMode(p.Theme) != normalizeThemeMode(other.Theme) {
 		return false
 	}
 	if len(p.SearchHistory) != len(other.SearchHistory) {
@@ -55,6 +58,7 @@ func defaultPreferences() preferences {
 		Volume: 0.8, Rate: 1, Autoplay: true,
 		DanmakuEnabled: true, DanmakuPosition: "full",
 		DanmakuSize: "medium", DanmakuSpeed: "medium", DanmakuOpacity: 80,
+		Theme: themeModeSystem,
 	}
 }
 
@@ -97,6 +101,7 @@ func (p preferences) sanitized() preferences {
 	if proxy := plugins.ParseManualProxy(p.Proxy); proxy != "" {
 		out.Proxy = proxy
 	}
+	out.Theme = normalizeThemeMode(p.Theme)
 	out.SearchHistory = sanitizeSearchHistory(p.SearchHistory)
 	return out
 }
@@ -142,6 +147,7 @@ type preferencesDoc struct {
 	DanmakuOpacity  *int     `json:"danmakuOpacity"`
 	Quality         *string  `json:"quality"`
 	Proxy           *string  `json:"proxy"`
+	Theme           *string  `json:"theme"`
 	SearchHistory   []string `json:"searchHistory"`
 }
 
@@ -183,6 +189,9 @@ func decodePreferences(data []byte) (preferences, error) {
 	}
 	if doc.Proxy != nil {
 		p.Proxy = *doc.Proxy
+	}
+	if doc.Theme != nil {
+		p.Theme = *doc.Theme
 	}
 	if len(doc.SearchHistory) > 0 {
 		p.SearchHistory = append([]string(nil), doc.SearchHistory...)
@@ -262,6 +271,7 @@ func (a *app) currentPreferences() preferences {
 		DanmakuSize: a.danmakuSize, DanmakuSpeed: a.danmakuSpeed, DanmakuOpacity: a.danmakuOpacity,
 		Quality:       quality,
 		Proxy:         a.manualProxy,
+		Theme:         a.getThemeMode(),
 		SearchHistory: append([]string(nil), a.searchHistory...),
 	}.sanitized()
 }
@@ -279,6 +289,7 @@ func (a *app) applyPreferences(p preferences) {
 	}
 	a.manualProxy = p.Proxy
 	a.proxyInput = p.Proxy
+	a.setThemeMode(p.Theme)
 	a.searchHistory = append([]string(nil), p.SearchHistory...)
 	plugins.SetManualProxy(p.Proxy)
 	a.prefsMu.Lock()

@@ -35,17 +35,23 @@ func (a *app) pluginFilters(c *ui.Context) {
 				a.loadPage("推荐", false)
 			}
 			if liquidGlass() {
-				ui.Row(c.Key("plugin-filter-" + f.Value)).Gap(8).AlignItems(ui.Center).Label(f.Label).Children(func() {
-					for i, label := range labels {
-						index := i
-						b := ui.ButtonBase(c.Key(f.Options[i].Value)).Height(32).PaddingX(16).Radius(16).Label(label).Cursor(ui.CursorPointer)
-						glassControl(b, i == selected).TextColor(appleInk)
-						b.Children(func() { ui.Text(c, label).FontSize(13).SingleLine() })
-						b.OnClick(func() { choose(index) })
+				ui.ScrollHorizontal(c.Key("plugin-filter-scroll-" + f.Value)).FillWidth().Height(36).Shrink(0).Children(func() {
+					ui.Row(c.Key("plugin-filter-" + f.Value)).Gap(8).AlignItems(ui.Center).Label(f.Label).Children(func() {
+						for i, label := range labels {
+							index := i
+							b := ui.ButtonBase(c.Key(f.Options[i].Value)).Height(32).PaddingX(16).Radius(16).Shrink(0).Label(label).Cursor(ui.CursorPointer)
+							glassControl(b, i == selected).TextColor(appleInk)
+							b.Children(func() { ui.Text(c, label).FontSize(13).SingleLine() })
+							b.OnClick(func() { choose(index) })
+						}
+					})
+				})
+			} else {
+				ui.ScrollHorizontal(c.Key("plugin-filter-scroll-" + f.Value)).FillWidth().Height(36).Shrink(0).Children(func() {
+					if ui.Segmented(c.Key("plugin-filter-"+f.Value), &selected, labels...).Label(f.Label).Changed() {
+						choose(selected)
 					}
 				})
-			} else if ui.Segmented(c.Key("plugin-filter-"+f.Value), &selected, labels...).Label(f.Label).Changed() {
-				choose(selected)
 			}
 		}
 	}

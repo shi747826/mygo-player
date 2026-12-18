@@ -304,12 +304,14 @@ func (a *app) applyManualProxyInput() {
 		msg = "已清除手动代理，将自动跟随系统代理"
 		a.pluginMessage = msg
 		a.savePrefs()
+		a.showToast("已清除手动代理")
 	} else {
 		normalized := plugins.SetManualProxy(raw)
 		if normalized == "" {
 			a.pluginErrStage = "代理配置"
 			a.pluginFailedAction = nil
 			a.pluginMessage = "代理地址格式无效，请输入如 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080"
+			a.showErrorToast("代理地址格式无效")
 			return
 		}
 		a.manualProxy = normalized
@@ -319,6 +321,7 @@ func (a *app) applyManualProxyInput() {
 		msg = "已启用手动代理：" + normalized
 		a.pluginMessage = msg
 		a.savePrefs()
+		a.showToast("已保存代理设置")
 	}
 	// 自动静默重启已运行的插件子进程，确保代理变更立即生效。
 	if a.pluginManager != nil && !a.pluginBusy && !a.playerUpdate.busy {
