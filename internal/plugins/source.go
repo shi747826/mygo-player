@@ -76,6 +76,12 @@ func (c *Client) ResolvePrefetch(ctx context.Context, id, quality string) (out p
 	err = c.call(ctx, "Resolve", params{ID: id, Quality: quality, Prefetch: true}, &out)
 	return
 }
+
+// Filters asks a plugin with the dynamicFilters capability for runtime filter options.
+func (c *Client) Filters(ctx context.Context) (out []pluginapi.Filter, err error) {
+	err = c.call(ctx, "Filters", params{}, &out)
+	return
+}
 func (c *Client) Release(ctx context.Context, sessionID string) error {
 	return c.call(ctx, "Release", params{SessionID: sessionID}, nil)
 }

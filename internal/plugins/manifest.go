@@ -34,6 +34,15 @@ type Filter struct {
 	Value   string   `json:"value"`
 	Options []Option `json:"options"`
 }
+
+// AccountUI lets a plugin describe a non-QR sign-in flow. Mode "browser" shows
+// Guide and one button which starts the worker-provided browser hand-off.
+type AccountUI struct {
+	Mode   string `json:"mode,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Guide  string `json:"guide,omitempty"`
+	Button string `json:"button,omitempty"`
+}
 type Manifest struct {
 	ID             string       `json:"id"`
 	Name           string       `json:"name"`
@@ -44,6 +53,7 @@ type Manifest struct {
 	Filters        []Filter     `json:"filters"`
 	DefaultEnabled bool         `json:"defaultEnabled,omitempty"`
 	Repository     string       `json:"repository,omitempty"`
+	Account        *AccountUI   `json:"account,omitempty"`
 }
 
 func (m Manifest) Has(capability string) bool {
@@ -91,7 +101,7 @@ func (m Manifest) Validate() error {
 	if _, err := localPluginPath(m.Runtime.Executable); m.Runtime.Type != "exec" || m.Runtime.ProtocolVersion != ProtocolVersion || err != nil {
 		return errors.New("unsupported plugin runtime")
 	}
-	allowed := map[string]bool{"detail": true, "resolve": true, "discover": true, "search": true, "rank": true, "seasons": true, "covers": true, "calendar": true, "resetDevice": true, "danmaku": true, "account": true, "favoritesSync": true, "reservations": true}
+	allowed := map[string]bool{"detail": true, "resolve": true, "discover": true, "search": true, "rank": true, "seasons": true, "covers": true, "calendar": true, "resetDevice": true, "danmaku": true, "account": true, "favoritesSync": true, "reservations": true, "dynamicFilters": true}
 	seen := map[string]bool{}
 	for _, c := range m.Capabilities {
 		if !allowed[c] || seen[c] {
@@ -121,6 +131,14 @@ func (m Manifest) Validate() error {
 				return errors.New("invalid plugin filter option")
 			}
 			values[o.Value] = true
+		}
+	}
+	if m.Account != nil {
+		if m.Account.Mode != "" && m.Account.Mode != "qr" && m.Account.Mode != "browser" {
+			return errors.New("invalid plugin account mode")
+		}
+		if len(m.Account.Title) > 80 || len(m.Account.Guide) > 1000 || len(m.Account.Button) > 40 {
+			return errors.New("plugin account text too long")
 		}
 	}
 	if strings.TrimSpace(m.Repository) != "" {

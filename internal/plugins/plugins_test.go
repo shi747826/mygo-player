@@ -399,3 +399,23 @@ func TestZipInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManifestAccountAndDynamicFilters(t *testing.T) {
+	base := Manifest{ID: "x", Name: "X", Version: "1", Runtime: Runtime{Type: "exec", ProtocolVersion: ProtocolVersion, Executable: "x"}, Capabilities: []string{"detail", "resolve", "dynamicFilters", "account"}}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	base.Account = &AccountUI{Mode: "browser", Title: "t", Guide: "g", Button: "b"}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	base.Account.Mode = "shell"
+	if base.Validate() == nil {
+		t.Fatal("unknown account mode accepted")
+	}
+	raw := []byte(`{"id":"x","name":"X","version":"1","runtime":{"type":"exec","protocolVersion":2,"executable":"x"},"capabilities":["detail","resolve"],"account":{"mode":"browser","guide":"g"}}`)
+	m, err := ParseManifest(raw)
+	if err != nil || m.Account == nil || m.Account.Guide != "g" {
+		t.Fatalf("manifest = %#v, %v", m, err)
+	}
+}

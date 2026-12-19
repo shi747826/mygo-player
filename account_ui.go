@@ -41,6 +41,10 @@ func (a *app) accountView(c *ui.Context) {
 				a.accountSyncSection(c)
 				return
 			}
+			if cfg, ok := a.accountBrowserUI(); ok {
+				a.accountBrowserCard(c, cfg)
+				return
+			}
 			ui.Text(c, "扫码登录当前源账号").FontSize(18).FontWeight(600).TextColor(appleInk)
 			ui.Text(c, "使用当前源对应的 App 扫描二维码。登录状态保存在该插件的本机私有目录。").FontSize(12).TextColor(appleMuted).Wrap()
 			if len(a.accountQR) > 0 {
@@ -76,6 +80,45 @@ func (a *app) accountView(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// accountBrowserCard presents plugin-declared guidance and a browser button.
+func (a *app) accountBrowserCard(c *ui.Context, cfg plugins.AccountUI) {
+	title := cfg.Title
+	if title == "" {
+		title = "在浏览器中登录当前源账号"
+	}
+	ui.Text(c, title).FontSize(18).FontWeight(600).TextColor(appleInk)
+	guide := cfg.Guide
+	if a.accountGuide != "" {
+		guide = a.accountGuide
+	}
+	if guide != "" {
+		ui.Text(c, guide).FontSize(12).TextColor(appleMuted).Wrap()
+	}
+	ui.Row(c).Gap(8).Children(func() {
+		label := cfg.Button
+		if label == "" {
+			label = "打开浏览器登录"
+		}
+		if a.accountOpenURL != "" {
+			label = a.accountOpenLabel
+			if label == "" {
+				label = "重新打开浏览器页面"
+			}
+			button(c, label).OnClick(func() { openBrowser(a.accountOpenURL) })
+			button(c, "取消").OnClick(func() { a.cancelAccountLogin() })
+		} else {
+			primaryButton(c, label).Disabled(a.accountBusy).OnClick(func() { a.startAccountLogin() })
+		}
+	})
+	if a.accountStatus != "" {
+		statusColor := appleMuted
+		if a.accountStatusError {
+			statusColor = ui.Hex("#ff3b30")
+		}
+		ui.Text(c, a.accountStatus).FontSize(12).TextColor(statusColor).Wrap()
+	}
 }
 
 // accountSyncSection 说明账号收藏会并入本地「收藏」页，并提供手动同步。
@@ -119,7 +162,7 @@ func (a *app) startAccountLogin() {
 	}
 	a.cancelAccountLogin()
 	a.accountBusy = true
-	a.accountStatus = "正在获取二维码…"
+	a.accountStatus = "正在准备登录…"
 	a.accountStatusError = false
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 	a.accountCancel = cancel
@@ -139,8 +182,14 @@ func (a *app) startAccountLogin() {
 				return
 			}
 			a.accountQR, a.accountQRImage = ch.Image, nil
-			a.accountStatus = "请用当前源对应的 App 扫码确认"
+			a.accountGuide, a.accountOpenURL, a.accountOpenLabel = ch.Guide, ch.OpenURL, ch.OpenLabel
 			a.accountStatusError = false
+			if browserURL(ch.OpenURL) {
+				a.accountStatus = "已打开浏览器，请按页面提示完成登录回传"
+				openBrowser(ch.OpenURL)
+			} else {
+				a.accountStatus = "请用当前源对应的 App 扫码确认"
+			}
 		})
 		if err == nil {
 			a.pollAccountLogin(ctx, gen, client, ch)
@@ -169,9 +218,9 @@ func (a *app) pollAccountLogin(ctx context.Context, gen int, client *plugins.Cli
 				if a.closed || gen != a.accountGen {
 					return
 				}
-				a.accountQR, a.accountQRImage = nil, nil
+				a.clearAccountChallenge()
 				if !errors.Is(ctx.Err(), context.Canceled) {
-					a.accountStatus = "二维码已过期，请重新获取"
+					a.accountStatus = "登录已过期，请重新开始"
 					a.accountStatusError = true
 				}
 			})
@@ -213,7 +262,7 @@ func (a *app) finishAccountLogin(ctx context.Context, gen int, client *plugins.C
 			return
 		}
 		a.accountProfile, a.accountLoggedIn = profile, true
-		a.accountQR, a.accountQRImage = nil, nil
+		a.clearAccountChallenge()
 		a.accountStatus, a.accountStatusError, a.accountBusy = "", false, false
 		a.syncAccountFavorites()
 	})
@@ -329,15 +378,33 @@ func (a *app) cancelAccountLogin() {
 	}
 	a.accountGen++
 	a.accountBusy = false
-	a.accountQR, a.accountQRImage = nil, nil
+	a.clearAccountChallenge()
 	a.accountStatus = "已取消扫码"
 	a.accountStatusError = false
+}
+
+func (a *app) clearAccountChallenge() {
+	a.accountQR, a.accountQRImage = nil, nil
+	a.accountGuide, a.accountOpenURL, a.accountOpenLabel = "", "", ""
+}
+
+// accountBrowserUI returns the plugin-declared browser hand-off presentation.
+func (a *app) accountBrowserUI() (plugins.AccountUI, bool) {
+	if a.pluginManager == nil {
+		return plugins.AccountUI{}, false
+	}
+	for _, m := range a.pluginManager.Manifests() {
+		if m.ID == a.source && m.Account != nil && m.Account.Mode == "browser" {
+			return *m.Account, true
+		}
+	}
+	return plugins.AccountUI{}, false
 }
 
 func friendlyAccount(err error) string {
 	switch {
 	case errors.Is(err, pluginapi.ErrAuthRequired):
-		return "登录已过期，请重新扫码"
+		return "登录已过期，请重新登录"
 	case errors.Is(err, pluginapi.ErrUnsupported):
 		return "当前源不支持此账号功能"
 	case errors.Is(err, pluginapi.ErrUpstream):

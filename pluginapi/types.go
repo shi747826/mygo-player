@@ -75,3 +75,16 @@ type DetailResult struct {
 	Series   Series
 	Episodes []Episode
 }
+
+// FilterOption and Filter describe optional runtime filter choices returned by
+// the Filters method (manifest capability "dynamicFilters"). A filter with the
+// same Value as a manifest filter replaces that filter's options.
+type FilterOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+type Filter struct {
+	Label   string         `json:"label"`
+	Value   string         `json:"value"`
+	Options []FilterOption `json:"options"`
+}

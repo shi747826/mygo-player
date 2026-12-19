@@ -441,7 +441,7 @@ func (a *app) seriesCard(c *ui.Context, s catalog.Series) {
 			if hovered {
 				ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Radius(8).Background(ui.RGBA(0, 0, 0, .18)).IgnoreInput(true).Center().Children(func() { symbol(c, "play.circle.fill", 44, ui.Hex("#ffffff")) })
 			}
-			if s.Episodes > 0 {
+			if s.Episodes > 1 {
 				ui.Box(c).Label("总集数").Absolute().Top(8).Left(8).Padding(3, 6).Radius(4).Background(ui.RGBA(0, 0, 0, .65)).IgnoreInput(true).Children(func() {
 					ui.Text(c, fmt.Sprintf("%d 集", s.Episodes)).FontSize(11).FontWeight(500).TextColor(ui.Hex("#ffffff")).SingleLine()
 				})
@@ -456,7 +456,9 @@ func (a *app) seriesCard(c *ui.Context, s catalog.Series) {
 			ui.Text(c, s.Title).FontSize(14).FontWeight(500).FillWidth().MinWidth(0).SingleLine().Height(20)
 			ui.Row(c).FillWidth().Height(30).Gap(6).AlignItems(ui.Center).Children(func() {
 				button(c, "播放").Height(28).PaddingX(10).OnClick(func() { a.selectSeries(s, true) })
-				button(c, "选集").Height(28).PaddingX(10).OnClick(func() { a.selectSeries(s, false) })
+				if s.Episodes != 1 {
+					button(c, "选集").Height(28).PaddingX(10).OnClick(func() { a.selectSeries(s, false) })
+				}
 				ui.Spacer(c)
 				if a.page == "历史" {
 					shellIconButton(c.Key("del-history-"+s.ID), "xmark", "删除历史 "+s.Title).Size(28, 28).OnClick(func() { a.deleteHistoryItem(s.ID) })

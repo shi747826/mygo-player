@@ -188,6 +188,10 @@ type app struct {
 	smokeFirstEpisode                         string
 	smokeStage                                int
 	smokeSeek                                 float64
+
+	// Plugin-declared account guidance and runtime filters.
+	accountGuide, accountOpenURL, accountOpenLabel string
+	dynamicFilters                                 map[string][]pluginapi.Filter
 }
 
 type preparedEpisode struct {
@@ -366,6 +370,9 @@ func (a *app) loadPage(page string, more bool) {
 			a.hasMore = p.HasMore && p.Cursor != "" && page != "榜单"
 			if len(a.items) == 0 {
 				a.message = "暂时没有找到短剧，试试其他关键词。"
+			}
+			if page == "推荐" && !more {
+				a.refreshDynamicFilters()
 			}
 			if a.smoke && len(a.items) > 0 {
 				a.selectSeries(a.items[0], true)

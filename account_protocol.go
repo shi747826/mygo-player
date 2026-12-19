@@ -31,6 +31,11 @@ type accountChallenge struct {
 	Token   string    `json:"Token"`
 	Image   []byte    `json:"Image"`
 	Expires time.Time `json:"Expires"`
+	// Optional browser hand-off. A worker without a QR image can provide
+	// guidance plus an http(s) page which the host opens in the system browser.
+	Guide     string `json:"Guide,omitempty"`
+	OpenURL   string `json:"OpenURL,omitempty"`
+	OpenLabel string `json:"OpenLabel,omitempty"`
 }
 type accountShelfItem struct {
 	SeriesID  string `json:"SeriesID"`

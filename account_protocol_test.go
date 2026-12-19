@@ -43,7 +43,7 @@ func TestAccountNeutralErrorMessages(t *testing.T) {
 		err  error
 		want string
 	}{
-		{fmt.Errorf("wrapped: %w", pluginapi.ErrAuthRequired), "登录已过期，请重新扫码"},
+		{fmt.Errorf("wrapped: %w", pluginapi.ErrAuthRequired), "登录已过期，请重新登录"},
 		{pluginapi.ErrUnsupported, "当前源不支持此账号功能"},
 		{pluginapi.ErrUpstream, "账号接口暂时不可用，请稍后重试"},
 		{context.DeadlineExceeded, "请求超时，请检查网络后重试"},

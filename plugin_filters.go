@@ -7,7 +7,7 @@ func (a *app) pluginFilters(c *ui.Context) {
 		if m.ID != a.source {
 			continue
 		}
-		for _, filter := range m.Filters {
+		for _, filter := range effectiveFilters(m.Filters, a.dynamicFilters[m.ID]) {
 			f := filter
 			current := a.channel
 			if f.Value == "sort" {
