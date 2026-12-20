@@ -419,3 +419,16 @@ func TestManifestAccountAndDynamicFilters(t *testing.T) {
 		t.Fatalf("manifest = %#v, %v", m, err)
 	}
 }
+
+func TestManifestLayoutValidation(t *testing.T) {
+	base := `{"id":"x","name":"X","version":"1.0.0","runtime":{"type":"exec","protocolVersion":2,"executable":"x"},"capabilities":["discover","detail","resolve"],"navigation":[{"label":"a","value":"推荐"}],"filters":[],"layout":%q}`
+	for layout, ok := range map[string]bool{"": true, "list": true, "grid": false} {
+		m, err := ParseManifest([]byte(fmt.Sprintf(base, layout)))
+		if (err == nil) != ok {
+			t.Fatalf("layout %q: err=%v", layout, err)
+		}
+		if ok && m.Layout != layout {
+			t.Fatalf("layout = %q", m.Layout)
+		}
+	}
+}

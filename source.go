@@ -54,6 +54,9 @@ func (a *app) refreshStore() {
 }
 
 func (a *app) targetPageSize() int {
+	if a.listLayout() {
+		return 40
+	}
 	cols := a.layoutCols
 	if cols < 1 {
 		width := a.gridWidth

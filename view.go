@@ -336,6 +336,10 @@ const loaderRowHeight = 54
 // 第 i%cols 列。信息流可以无限追加，但每帧只为可见的若干行创建控件，上下用等高
 // 占位撑开滚动范围；否则条目上千时每帧要建几千个控件，滚动会越来越卡。
 func (a *app) masonryGrid(c *ui.Context) {
+	if a.listLayout() {
+		a.plainList(c)
+		return
+	}
 	w, _ := c.Size()
 	cols := gridColumns(w)
 	if cols < 1 {
@@ -895,4 +899,79 @@ func clock(v float64) string {
 		return fmt.Sprintf("%d:%02d:%02d", n/3600, n/60%60, n%60)
 	}
 	return fmt.Sprintf("%02d:%02d", n/60, n%60)
+}
+
+// listLayout 报告当前来源是否声明纯列表展示（如无封面的网盘来源）。
+func (a *app) listLayout() bool {
+	if a.pluginManager == nil {
+		return false
+	}
+	for _, m := range a.pluginManager.Manifests() {
+		if m.ID == a.source {
+			return m.Layout == "list"
+		}
+	}
+	return false
+}
+
+const listRowHeight = 44
+
+// splitListColumns 把插件用制表符分隔的 Description 拆成「路径 / 大小 / 日期」三列。
+func splitListColumns(desc string) (path, size, date string) {
+	parts := strings.Split(desc, "\t")
+	for len(parts) < 3 {
+		parts = append(parts, "")
+	}
+	return parts[0], parts[1], parts[2]
+}
+
+// plainList 按行渲染 a.items：片名、所在路径、大小、修改日期，点击整行直接播放。
+// 与网格一致只创建可视范围内的行，上下用等高占位撑开滚动范围。
+func (a *app) plainList(c *ui.Context) {
+	w, _ := c.Size()
+	a.gridWidth = w
+	a.layoutCols = 1
+	a.layoutListID = a.listID
+	rowH := float32(listRowHeight + 4)
+	content := float32(len(a.items)) * rowH
+	if a.hasMore {
+		content += loaderRowHeight
+	}
+	a.gridContent = content
+	viewport := float32(800)
+	if a.win != nil {
+		if _, h := a.win.Size(); h > 0 {
+			viewport = float32(h) - 160
+		}
+	}
+	if viewport < 300 {
+		viewport = 300
+	}
+	a.gridViewport = viewport
+	first := max(int(a.listScroll.Y/rowH)-2, 0)
+	last := min(first+int(viewport/rowH)+6, len(a.items))
+	if first > last {
+		first = last
+	}
+	if top := float32(first) * rowH; top > 0 {
+		ui.Box(c).FillWidth().Height(top)
+	}
+	a.renderedCards = 0
+	narrow := w < 720
+	for _, s := range a.items[first:last] {
+		s := s
+		a.renderedCards++
+		p, size, date := splitListColumns(s.Description)
+		ui.Row(c.Key("list-"+s.ID)).FillWidth().Height(listRowHeight).Margin(0, 0, 4, 0).Padding(0, 12).Gap(12).AlignItems(ui.Center).Radius(8).Background(appleCanvas).Cursor(ui.CursorPointer).Label("播放 " + s.Title).OnClick(func() { a.selectSeries(s, true) }).Children(func() {
+			ui.Text(c, s.Title).FontSize(14).FontWeight(500).Grow(2).MinWidth(0).SingleLine()
+			if !narrow {
+				ui.Text(c, p).FontSize(12).TextColor(appleMuted).Grow(1).MinWidth(0).SingleLine()
+			}
+			ui.Text(c, size).FontSize(12).TextColor(appleMuted).Width(76).SingleLine()
+			ui.Text(c, date).FontSize(12).TextColor(appleMuted).Width(84).SingleLine()
+		})
+	}
+	if bottom := float32(len(a.items)-last) * rowH; bottom > 0 {
+		ui.Box(c).FillWidth().Height(bottom)
+	}
 }

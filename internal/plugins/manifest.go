@@ -54,6 +54,8 @@ type Manifest struct {
 	DefaultEnabled bool         `json:"defaultEnabled,omitempty"`
 	Repository     string       `json:"repository,omitempty"`
 	Account        *AccountUI   `json:"account,omitempty"`
+	// Layout 为 "list" 时推荐/搜索/收藏/历史以纯列表展示（无封面）；空值为默认卡片网格。
+	Layout string `json:"layout,omitempty"`
 }
 
 func (m Manifest) Has(capability string) bool {
@@ -132,6 +134,9 @@ func (m Manifest) Validate() error {
 			}
 			values[o.Value] = true
 		}
+	}
+	if m.Layout != "" && m.Layout != "list" {
+		return errors.New("invalid plugin layout")
 	}
 	if m.Account != nil {
 		if m.Account.Mode != "" && m.Account.Mode != "qr" && m.Account.Mode != "browser" {
